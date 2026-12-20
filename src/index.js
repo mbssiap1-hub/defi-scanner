@@ -1,4 +1,4 @@
-import { aggregateCandles, evaluateHybridSignal } from "./strategy.mjs";
+import { aggregateCandles, evaluateHybridSignal, backtestHybrid } from "./strategy.mjs";
 const SYMBOLS = ["ETH","BTC","SOL","BNB","XRP","DOGE","LINK","UNI","AAVE","ONDO","ARB","OP","PEPE","SHIB","SUI","AVAX","MKR","CRV","LDO","PENDLE"];
 
 export default {
@@ -17,6 +17,9 @@ export default {
     }
     if (url.pathname === "/api/analysis" && request.method === "GET") {
       return state.fetch("https://state/analysis");
+    }
+    if (url.pathname === "/api/backtest" && request.method === "GET") {
+      return state.fetch("https://state/backtest" + url.search);
     }
     if (url.pathname === "/api/strategy-data" && request.method === "GET") {
       return state.fetch("https://state/strategy-data");
@@ -140,6 +143,45 @@ export class MarketState {
         note: "Directional labels are simple observations, not forecasts or trading advice. Historical changes require enough stored samples.",
         latest_collection: rows.length ? rows[0].collected_at : null,
         last_run: lastRun, asset_count: assets.length, assets
+      });
+    }
+    if (url.pathname === "/backtest" && request.method === "GET") {
+      const requestedSymbol = (url.searchParams.get("symbol") || "").toUpperCase();
+      const latestPools = this.ctx.storage.sql.exec(
+        "SELECT network,pool_address,symbol,MAX(candle_time) AS latest_candle FROM ohlcv_candles WHERE timeframe='10m' GROUP BY network,pool_address,symbol ORDER BY latest_candle DESC LIMIT 30"
+      ).toArray().filter(p => !requestedSymbol || p.symbol.toUpperCase() === requestedSymbol);
+      const results = [];
+      for (const pool of latestPools) {
+        const rows = this.ctx.storage.sql.exec(
+          "SELECT candle_time,open,high,low,close,volume FROM ohlcv_candles WHERE network=? AND pool_address=? AND timeframe='10m' ORDER BY candle_time DESC LIMIT 500",
+          pool.network, pool.pool_address
+        ).toArray().reverse();
+        const candles = rows.map(row => ({
+          time:Number(row.candle_time),open:Number(row.open),high:Number(row.high),
+          low:Number(row.low),close:Number(row.close),volume:Number(row.volume)
+        }));
+        const gasByNetwork = { ethereum:3, solana:0.02, base:0.08, arbitrum:0.15, bsc:0.08, polygon:0.08, avalanche:0.15 };
+        try {
+          const result = backtestHybrid(candles, {
+            initialCapital:200, stake:25, variableRatePerSide:0.008,
+            gasPerSide:gasByNetwork[pool.network] ?? 0.25,
+            maxHoldingCandles:24
+          });
+          results.push({
+            symbol:pool.symbol,network:pool.network,pool_address:pool.pool_address,
+            candles: candles.length, ...result,
+            trade_log: result.trade_log.slice(-30)
+          });
+        } catch (error) {
+          results.push({symbol:pool.symbol,network:pool.network,candles:candles.length,error:String(error?.message||error)});
+        }
+      }
+      return json({
+        ok:true,mode:"historical-backtest-only",source:"DexPaprika stored 10m OHLCV",
+        strategy:"V2 EMA/RSI/Bollinger/Donchian/ATR confluence",
+        live_trading:false,simulation_orders:false,
+        note:"Walk-forward historical simulation, entries at next candle open, estimated costs, no overlapping positions. Results are exploratory and do not establish future performance.",
+        results
       });
     }
     if (url.pathname === "/strategy-data") {
