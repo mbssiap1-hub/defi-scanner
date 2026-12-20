@@ -16,7 +16,7 @@
 </main><footer>DEFI SCANNER · MODE SIMULATION UNIQUEMENT</footer>
 <script>
 const API='https://api.dexscreener.com/latest/dex/search/?q=';
-let pairs=[],cash=200,positions=JSON.parse(localStorage.getItem('ds-pos')||'[]'),signalHistory=JSON.parse(localStorage.getItem('ds-signals')||'[]'),autoMode=localStorage.getItem('ds-auto')!=='off';
+let pairs=[],cash=200,positions=JSON.parse(localStorage.getItem('ds-pos')||'[]'),signalHistory=JSON.parse(localStorage.getItem('ds-signals')||'[]'),autoMode=true;localStorage.setItem('ds-auto','on');
 const $=id=>document.getElementById(id),eur=n=>new Intl.NumberFormat('fr-FR',{style:'currency',currency:'EUR'}).format(n||0),fmt=n=>new Intl.NumberFormat('fr-FR',{maximumFractionDigits:2}).format(n||0),priceFmt=n=>{n=Number(n);if(!Number.isFinite(n))return '—';return new Intl.NumberFormat('fr-FR',{maximumSignificantDigits:6,maximumFractionDigits:10}).format(n)},esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function save(){localStorage.setItem('ds-pos',JSON.stringify(positions));localStorage.setItem('ds-cash',String(cash))}
 cash=Number(localStorage.getItem('ds-cash')??200);
