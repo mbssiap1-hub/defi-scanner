@@ -111,7 +111,7 @@ export function calculateIndicators(candles, config = STRATEGY_CONFIG) {
   const required = Math.max(config.emaSlow, config.rsiPeriod + 1,
     config.donchianPeriod + 1, config.atrPeriod + 1,
     config.bollingerPeriod, config.volumePeriod + 1);
-  validateCandles(candles, required, "5m");
+  validateCandles(candles, required, "10m");
   const closes = candles.map(c => Number(c.close));
   const last = candles[candles.length - 1];
   const previous = candles.slice(0, -1);
@@ -135,10 +135,44 @@ export function calculateIndicators(candles, config = STRATEGY_CONFIG) {
   };
 }
 
-export function evaluateHybridSignal(candles5m, candles15m, config = STRATEGY_CONFIG) {
-  const five = calculateIndicators(candles5m, config);
-  const closes15 = candles15m.map(c => Number(c.close));
-  validateCandles(candles15m, config.emaSlow, "15m");
+export function aggregateCandles(candles, sourceSeconds = 600, targetSeconds = 1800) {
+  if (!Array.isArray(candles) || !Number.isInteger(sourceSeconds) ||
+      !Number.isInteger(targetSeconds) || sourceSeconds <= 0 ||
+      targetSeconds <= sourceSeconds || targetSeconds % sourceSeconds !== 0) {
+    throw new Error("Invalid candle aggregation parameters");
+  }
+  const ratio = targetSeconds / sourceSeconds;
+  const ordered = [...candles].sort((a, b) => Number(a.time) - Number(b.time));
+  const groups = new Map();
+  for (const candle of ordered) {
+    const time = Number(candle.time);
+    if (!Number.isFinite(time) || time % sourceSeconds !== 0) continue;
+    const bucket = Math.floor(time / targetSeconds) * targetSeconds;
+    if (!groups.has(bucket)) groups.set(bucket, []);
+    groups.get(bucket).push(candle);
+  }
+  const result = [];
+  for (const [bucket, group] of [...groups.entries()].sort((a, b) => a[0] - b[0])) {
+    if (group.length !== ratio) continue;
+    const byTime = [...group].sort((a, b) => Number(a.time) - Number(b.time));
+    if (byTime.some((c, i) => Number(c.time) !== bucket + i * sourceSeconds)) continue;
+    const first = byTime[0], last = byTime[byTime.length - 1];
+    result.push({
+      time: bucket,
+      open: Number(first.open),
+      high: Math.max(...byTime.map(c => Number(c.high))),
+      low: Math.min(...byTime.map(c => Number(c.low))),
+      close: Number(last.close),
+      volume: byTime.reduce((sum, c) => sum + Number(c.volume), 0)
+    });
+  }
+  return result;
+}
+
+export function evaluateHybridSignal(candles10m, candles30m, config = STRATEGY_CONFIG) {
+  const five = calculateIndicators(candles10m, config);
+  const closes15 = candles30m.map(c => Number(c.close));
+  validateCandles(candles30m, config.emaSlow, "30m");
   const trendFast = ema(closes15, config.emaFast);
   const trendSlow = ema(closes15, config.emaSlow);
   const widthExpanding = five.bollinger.widthPct !== null &&
@@ -162,12 +196,12 @@ export function evaluateHybridSignal(candles5m, candles15m, config = STRATEGY_CO
     direction,
     indicators: {
       ...five,
-      ema15mFast: trendFast,
-      ema15mSlow: trendSlow,
+      ema30mFast: trendFast,
+      ema30mSlow: trendSlow,
       bollingerWidthExpanding: widthExpanding
     },
-    reasons: direction === "LONG" ? ["EMA15m_UP", "RSI_BULLISH", "DONCHIAN_BREAKOUT_UP", "BOLLINGER_UPPER_BREAK", "VOLUME_CONFIRMED"] :
-      direction === "SHORT" ? ["EMA15m_DOWN", "RSI_BEARISH", "DONCHIAN_BREAKOUT_DOWN", "BOLLINGER_LOWER_BREAK", "VOLUME_CONFIRMED"] :
+    reasons: direction === "LONG" ? ["EMA30m_UP", "RSI_BULLISH", "DONCHIAN_BREAKOUT_UP", "BOLLINGER_UPPER_BREAK", "VOLUME_CONFIRMED"] :
+      direction === "SHORT" ? ["EMA30m_DOWN", "RSI_BEARISH", "DONCHIAN_BREAKOUT_DOWN", "BOLLINGER_LOWER_BREAK", "VOLUME_CONFIRMED"] :
       ["NO_COMPLETE_CONFLUENCE"],
     risk: five.atr14 === null ? null : {
       stopDistance: config.atrStopMultiplier * five.atr14,
