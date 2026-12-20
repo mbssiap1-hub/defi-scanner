@@ -198,7 +198,9 @@ export class MarketState {
         for (const row of list) {
           if (!Array.isArray(row) || row.length < 6) continue;
           const [time,open,high,low,close,volume] = row.map(Number);
-          if (![time,open,high,low,close,volume].every(Number.isFinite) || high < low || volume < 0) continue;
+          // Keep closed 5-minute candles only; never feed an unfinished candle to indicators.
+          if (![time,open,high,low,close,volume].every(Number.isFinite) || high < low || volume < 0 ||
+              time + 5 * 60 > Math.floor(Date.now() / 1000)) continue;
           this.ctx.storage.sql.exec(
             "INSERT OR REPLACE INTO ohlcv_candles (network,pool_address,symbol,timeframe,candle_time,open,high,low,close,volume) VALUES (?,?,?,?,?,?,?,?,?,?)",
             network, chosen.pair_address, chosen.symbol, "5m", time, open, high, low, close, volume
