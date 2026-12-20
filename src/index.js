@@ -6,15 +6,21 @@ export default {
     if (url.pathname === "/api/health") {
       return json({ ok: true, service: "defi-scanner-cloud", mode: "simulation-only", schedule: "1 minute" });
     }
-    if (url.pathname === "/api/status") {
-      const id = env.MARKET_STATE.idFromName("global");
-      return env.MARKET_STATE.get(id).fetch("https://state/status");
+    const id = env.MARKET_STATE.idFromName("global");
+    const state = env.MARKET_STATE.get(id);
+    if (url.pathname === "/api/status" && request.method === "GET") {
+      return state.fetch("https://state/status");
     }
-    return json({ error: "Not found", endpoints: ["/api/health", "/api/status"] }, 404);
+    if (url.pathname === "/api/collect" && request.method === "POST") {
+      return state.fetch("https://state/collect", { method: "POST", headers: { "x-collection-source": "manual" } });
+    }
+    return json({ error: "Not found", endpoints: ["/api/health", "GET /api/status", "POST /api/collect"] }, 404);
   },
   async scheduled(controller, env, ctx) {
     const id = env.MARKET_STATE.idFromName("global");
-    ctx.waitUntil(env.MARKET_STATE.get(id).fetch("https://state/collect", { method: "POST" }));
+    ctx.waitUntil(env.MARKET_STATE.get(id).fetch("https://state/collect", {
+      method: "POST", headers: { "x-collection-source": "cron" }
+    }));
   }
 };
 
@@ -36,6 +42,14 @@ export class MarketState {
       change_24h REAL
     )`);
     ctx.storage.sql.exec("CREATE INDEX IF NOT EXISTS idx_snapshots_time ON snapshots(collected_at)");
+    ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS collection_runs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      attempted_at INTEGER NOT NULL,
+      source TEXT NOT NULL,
+      symbols_saved INTEGER NOT NULL,
+      error_count INTEGER NOT NULL,
+      errors TEXT NOT NULL
+    )`);
   }
 
   async fetch(request) {
@@ -44,15 +58,26 @@ export class MarketState {
       const rows = this.ctx.storage.sql.exec(
         "SELECT * FROM snapshots ORDER BY collected_at DESC LIMIT 100"
       ).toArray();
+      const run = this.ctx.storage.sql.exec(
+        "SELECT * FROM collection_runs ORDER BY attempted_at DESC LIMIT 1"
+      ).toArray()[0] || null;
       const latest = rows.length ? rows[0].collected_at : null;
-      return json({ ok: true, mode: "simulation-only", latest_collection: latest, count: rows.length, snapshots: rows });
+      return json({ ok: true, mode: "simulation-only", latest_collection: latest, count: rows.length, last_run: run, snapshots: rows });
     }
     if (url.pathname === "/collect" && request.method === "POST") {
-      const collectedAt = Date.now();
+      const now = Date.now();
+      const lastRun = this.ctx.storage.sql.exec(
+        "SELECT attempted_at FROM collection_runs ORDER BY attempted_at DESC LIMIT 1"
+      ).toArray()[0];
+      if (lastRun && now - lastRun.attempted_at < 30000) {
+        return json({ ok: false, throttled: true, retry_after_seconds: Math.ceil((30000 - (now - lastRun.attempted_at)) / 1000) }, 429);
+      }
+      const source = request.headers.get("x-collection-source") || "manual";
       let saved = 0;
       const errors = [];
-      for (const symbol of SYMBOLS) {
-        try {
+      for (let i = 0; i < SYMBOLS.length; i += 4) {
+        const batch = SYMBOLS.slice(i, i + 4);
+        const results = await Promise.allSettled(batch.map(async symbol => {
           const response = await fetch("https://api.dexscreener.com/latest/dex/search/?q=" + encodeURIComponent(symbol), {
             headers: { "accept": "application/json" }
           });
@@ -61,19 +86,25 @@ export class MarketState {
           const pairs = (data.pairs || []).filter(p => p.priceUsd && p.chainId && p.pairAddress);
           pairs.sort((a,b) => Number(b.liquidity?.usd || 0) - Number(a.liquidity?.usd || 0));
           const p = pairs[0];
-          if (!p) continue;
+          if (!p) throw new Error("Aucune paire trouvée");
           this.ctx.storage.sql.exec(
             "INSERT INTO snapshots (collected_at,symbol,chain_id,pair_address,price_usd,liquidity_usd,volume_24h,change_5m,change_1h,change_24h) VALUES (?,?,?,?,?,?,?,?,?,?)",
-            collectedAt, symbol, p.chainId, p.pairAddress, Number(p.priceUsd), Number(p.liquidity?.usd || 0),
+            now, symbol, p.chainId, p.pairAddress, Number(p.priceUsd), Number(p.liquidity?.usd || 0),
             Number(p.volume?.h24 || 0), Number(p.priceChange?.m5 ?? 0), Number(p.priceChange?.h1 ?? 0), Number(p.priceChange?.h24 ?? 0)
           );
-          saved++;
-        } catch (error) {
-          errors.push(symbol + ": " + String(error.message || error));
+          return symbol;
+        }));
+        for (let j = 0; j < results.length; j++) {
+          const result = results[j];
+          if (result.status === "fulfilled") saved++;
+          else errors.push(batch[j] + ": " + String(result.reason?.message || result.reason));
         }
       }
+      this.ctx.storage.sql.exec("INSERT INTO collection_runs (attempted_at,source,symbols_saved,error_count,errors) VALUES (?,?,?,?,?)",
+        now, source, saved, errors.length, JSON.stringify(errors));
       this.ctx.storage.sql.exec("DELETE FROM snapshots WHERE collected_at < ?", Date.now() - 7*24*60*60*1000);
-      return json({ ok: true, collected_at: collectedAt, symbols_saved: saved, errors });
+      this.ctx.storage.sql.exec("DELETE FROM collection_runs WHERE attempted_at < ?", Date.now() - 7*24*60*60*1000);
+      return json({ ok: saved > 0, collected_at: now, source, symbols_saved: saved, error_count: errors.length, errors });
     }
     return json({ error: "Not found" }, 404);
   }
