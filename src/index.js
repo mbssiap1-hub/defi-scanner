@@ -173,6 +173,17 @@ export class MarketState {
       if (last && now - last.attempted_at < 50000) {
         return json({ok:false,throttled:true,retry_after_seconds:Math.ceil((50000-(now-last.attempted_at))/1000)},429);
       }
+      // Respect GeckoTerminal rate limits across scheduled invocations.
+      // After HTTP 429, pause requests with capped exponential backoff instead
+      // of retrying every minute and extending the provider's rate limit.
+      const cooldownUntil = Number((await this.ctx.storage.get("gecko_cooldown_until")) || 0);
+      if (now < cooldownUntil) {
+        return json({
+          ok: false, throttled: true, provider: "GeckoTerminal",
+          retry_after_seconds: Math.ceil((cooldownUntil - now) / 1000),
+          note: "Collecte suspendue temporairement après une limitation HTTP 429."
+        }, 429);
+      }
       const latestPools = this.ctx.storage.sql.exec(
         "SELECT s.symbol,s.chain_id,s.pair_address,s.collected_at FROM snapshots s JOIN (SELECT symbol,MAX(collected_at) AS t FROM snapshots GROUP BY symbol) x ON x.symbol=s.symbol AND x.t=s.collected_at ORDER BY s.collected_at DESC"
       ).toArray();
@@ -192,8 +203,23 @@ export class MarketState {
           encodeURIComponent(network) + "/pools/" + encodeURIComponent(chosen.pair_address) +
           "/ohlcv/minute?aggregate=5&limit=200&currency=usd&token=base";
         const response = await fetch(endpoint, {headers:{accept:"application/json;version=20230203"}});
+        if (response.status === 429) {
+          const previousCount = Number((await this.ctx.storage.get("gecko_429_count")) || 0);
+          const rateLimitCount = previousCount + 1;
+          const exponentialSeconds = Math.min(3600, 300 * (2 ** Math.min(rateLimitCount - 1, 4)));
+          const headerSeconds = Number(response.headers.get("retry-after"));
+          const waitSeconds = Math.max(
+            Number.isFinite(headerSeconds) && headerSeconds > 0 ? headerSeconds : 0,
+            exponentialSeconds
+          );
+          await this.ctx.storage.put("gecko_429_count", rateLimitCount);
+          await this.ctx.storage.put("gecko_cooldown_until", Date.now() + waitSeconds * 1000);
+          throw new Error("GeckoTerminal HTTP 429, pause de " + waitSeconds + " secondes");
+        }
         if (!response.ok) throw new Error("GeckoTerminal HTTP " + response.status);
         const payload = await response.json();
+        await this.ctx.storage.put("gecko_429_count", 0);
+        await this.ctx.storage.put("gecko_cooldown_until", 0);
         const list = payload?.data?.attributes?.ohlcv_list || [];
         for (const row of list) {
           if (!Array.isArray(row) || row.length < 6) continue;
