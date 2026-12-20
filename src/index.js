@@ -134,12 +134,26 @@ export class MarketState {
       const source = request.headers.get("x-collection-source") || "manual";
       let saved = 0;
       const errors = [];
-      for (let i = 0; i < SYMBOLS.length; i += 4) {
-        const batch = SYMBOLS.slice(i, i + 4);
-        const results = await Promise.allSettled(batch.map(async symbol => {
-          const response = await fetch("https://api.dexscreener.com/latest/dex/search/?q=" + encodeURIComponent(symbol), {
+      // Rotate through the 20 symbols: only 5 requests per scheduled run.
+      // This reduces bursts against DexScreener and refreshes each symbol about every 4 minutes.
+      const cursor = Number((await this.ctx.storage.get("symbol_cursor")) || 0) % SYMBOLS.length;
+      const selected = Array.from({length: Math.min(5, SYMBOLS.length)}, (_, i) =>
+        SYMBOLS[(cursor + i) % SYMBOLS.length]
+      );
+      await this.ctx.storage.put("symbol_cursor", (cursor + selected.length) % SYMBOLS.length);
+      for (let i = 0; i < selected.length; i++) {
+        const symbol = selected[i];
+        try {
+          let response = await fetch("https://api.dexscreener.com/latest/dex/search/?q=" + encodeURIComponent(symbol), {
             headers: { "accept": "application/json" }
           });
+          // One delayed retry for transient rate limiting.
+          if (response.status === 429) {
+            await new Promise(resolve => setTimeout(resolve, 2500));
+            response = await fetch("https://api.dexscreener.com/latest/dex/search/?q=" + encodeURIComponent(symbol), {
+              headers: { "accept": "application/json" }
+            });
+          }
           if (!response.ok) throw new Error("HTTP " + response.status);
           const data = await response.json();
           const pairs = (data.pairs || []).filter(p => p.priceUsd && p.chainId && p.pairAddress);
@@ -151,13 +165,11 @@ export class MarketState {
             now, symbol, p.chainId, p.pairAddress, Number(p.priceUsd), Number(p.liquidity?.usd || 0),
             Number(p.volume?.h24 || 0), Number(p.priceChange?.m5 ?? 0), Number(p.priceChange?.h1 ?? 0), Number(p.priceChange?.h24 ?? 0)
           );
-          return symbol;
-        }));
-        for (let j = 0; j < results.length; j++) {
-          const result = results[j];
-          if (result.status === "fulfilled") saved++;
-          else errors.push(batch[j] + ": " + String(result.reason?.message || result.reason));
+          saved++;
+        } catch (error) {
+          errors.push(symbol + ": " + String(error?.message || error));
         }
+        if (i < selected.length - 1) await new Promise(resolve => setTimeout(resolve, 1200));
       }
       this.ctx.storage.sql.exec("INSERT INTO collection_runs (attempted_at,source,symbols_saved,error_count,errors) VALUES (?,?,?,?,?)",
         now, source, saved, errors.length, JSON.stringify(errors));
