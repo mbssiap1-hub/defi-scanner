@@ -14,6 +14,9 @@ export default {
     if (url.pathname === "/api/status" && request.method === "GET") {
       return state.fetch("https://state/status");
     }
+    if (url.pathname === "/api/analysis" && request.method === "GET") {
+      return state.fetch("https://state/analysis");
+    }
     if (url.pathname === "/api/collect" && request.method === "POST") {
       return state.fetch("https://state/collect", { method: "POST", headers: { "x-collection-source": "manual" } });
     }
@@ -57,6 +60,54 @@ export class MarketState {
 
   async fetch(request) {
     const url = new URL(request.url);
+    if (url.pathname === "/analysis") {
+      const rows = this.ctx.storage.sql.exec(
+        "SELECT * FROM snapshots ORDER BY collected_at DESC LIMIT 1000"
+      ).toArray();
+      const bySymbol = new Map();
+      for (const row of rows) {
+        if (!bySymbol.has(row.symbol)) bySymbol.set(row.symbol, []);
+        bySymbol.get(row.symbol).push(row);
+      }
+      const now = Date.now();
+      const assets = [];
+      for (const [symbol, samples] of bySymbol) {
+        const latest = samples[0];
+        const changeAt = (minutes) => {
+          const target = latest.collected_at - minutes * 60 * 1000;
+          const previous = samples.find(x => x.collected_at <= target);
+          if (!previous || !previous.price_usd) return null;
+          return Number(((latest.price_usd / previous.price_usd - 1) * 100).toFixed(3));
+        };
+        const m5 = changeAt(5), m15 = changeAt(15), m60 = changeAt(60);
+        let direction = "INSUFFICIENT_DATA";
+        if (m5 !== null && m15 !== null) {
+          if (m5 > 0.15 && m15 > 0.25) direction = "UPWARD_MOMENTUM";
+          else if (m5 < -0.15 && m15 < -0.25) direction = "DOWNWARD_MOMENTUM";
+          else direction = "MIXED_OR_FLAT";
+        }
+        assets.push({
+          symbol, chain_id: latest.chain_id, pair_address: latest.pair_address,
+          price_usd: latest.price_usd, liquidity_usd: latest.liquidity_usd,
+          volume_24h_usd: latest.volume_24h, dex_change_5m_pct: latest.change_5m,
+          dex_change_1h_pct: latest.change_1h, dex_change_24h_pct: latest.change_24h,
+          observed_change_5m_pct: m5, observed_change_15m_pct: m15,
+          observed_change_60m_pct: m60, direction,
+          samples_available: samples.length, last_seen: latest.collected_at
+        });
+      }
+      assets.sort((a,b) => (b.liquidity_usd || 0) - (a.liquidity_usd || 0));
+      const lastRun = this.ctx.storage.sql.exec(
+        "SELECT * FROM collection_runs ORDER BY attempted_at DESC LIMIT 1"
+      ).toArray()[0] || null;
+      return json({
+        ok: true, mode: "simulation-only", generated_at: now,
+        data_source: "DexScreener public API",
+        note: "Directional labels are simple observations, not forecasts or trading advice. Historical changes require enough stored samples.",
+        latest_collection: rows.length ? rows[0].collected_at : null,
+        last_run: lastRun, asset_count: assets.length, assets
+      });
+    }
     if (url.pathname === "/status") {
       const rows = this.ctx.storage.sql.exec(
         "SELECT * FROM snapshots ORDER BY collected_at DESC LIMIT 100"
