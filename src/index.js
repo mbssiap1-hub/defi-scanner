@@ -1,3 +1,4 @@
+import { aggregateCandles, evaluateHybridSignal } from "./strategy.mjs";
 const SYMBOLS = ["ETH","BTC","SOL","BNB","XRP","DOGE","LINK","UNI","AAVE","ONDO","ARB","OP","PEPE","SHIB","SUI","AVAX","MKR","CRV","LDO","PENDLE"];
 
 export default {
@@ -150,17 +151,61 @@ export class MarketState {
       ).toArray()[0] || null;
       const cooldownUntil = Number((await this.ctx.storage.get("dexpaprika_cooldown_until")) || 0);
       const now = Date.now();
+      const analyses = [];
+      for (const pool of latest) {
+        const rows = this.ctx.storage.sql.exec(
+          "SELECT candle_time,open,high,low,close,volume FROM ohlcv_candles WHERE network=? AND pool_address=? AND timeframe='10m' ORDER BY candle_time DESC LIMIT 500",
+          pool.network, pool.pool_address
+        ).toArray().reverse();
+        const tenMinute = rows.map(row => ({
+          time: Number(row.candle_time), open: Number(row.open), high: Number(row.high),
+          low: Number(row.low), close: Number(row.close), volume: Number(row.volume)
+        }));
+        const thirtyMinute = aggregateCandles(tenMinute, 600, 1800);
+        const ready = tenMinute.length >= 50 && thirtyMinute.length >= 50;
+        let analysis = null, analysisError = null;
+        if (ready) {
+          try {
+            const evaluated = evaluateHybridSignal(tenMinute, thirtyMinute);
+            analysis = {
+              direction: evaluated.direction,
+              reasons: evaluated.reasons,
+              indicators: {
+                close: evaluated.indicators.close,
+                ema20_10m: evaluated.indicators.ema20,
+                ema50_10m: evaluated.indicators.ema50,
+                rsi14_10m: Number(evaluated.indicators.rsi14.toFixed(2)),
+                atr14_10m: evaluated.indicators.atr14,
+                ema20_30m: evaluated.indicators.ema30mFast,
+                ema50_30m: evaluated.indicators.ema30mSlow,
+                volume_ratio: evaluated.indicators.volumeRatio,
+                bollinger_width_expanding: evaluated.indicators.bollingerWidthExpanding
+              },
+              risk_distances: evaluated.risk
+            };
+          } catch (error) {
+            analysisError = String(error?.message || error);
+          }
+        }
+        analyses.push({
+          network: pool.network, pool_address: pool.pool_address, symbol: pool.symbol,
+          candles_10m: tenMinute.length, candles_30m: thirtyMinute.length,
+          ready, direction: analysis?.direction || "INSUFFICIENT_DATA",
+          analysis, error: analysisError
+        });
+      }
       return json({
-        ok: true, mode: "data-validation-only",
+        ok: true, mode: "data-validation-and-observation-only",
         source: "DexPaprika public Pool OHLCV API",
-        timeframe: "10m", candle_limit_per_request: 1000,
-        plan: "free-key", strategy_enabled: false,
+        timeframe: "10m", derived_timeframe: "30m",
+        strategy_enabled: false, orders_enabled: false,
         retry_after_seconds: Math.max(0, Math.ceil((cooldownUntil - now) / 1000)),
         next_attempt_not_before: cooldownUntil > now ? new Date(cooldownUntil).toISOString() : null,
         rate_limit_count: Number((await this.ctx.storage.get("dexpaprika_429_count")) || 0),
         api_key_configured: Boolean(this.env.DEXPAPRIKA_API_KEY),
-        note: "Free-tier pool OHLCV: 10-minute candles, up to 7 days. Data validation only; no signals or orders are executed.",
-        latest_run: lastRun, pools: latest
+        requirements: { minimum_10m_candles: 50, minimum_30m_candles: 50, aggregation: "3 consecutive closed 10m candles; incomplete groups excluded" },
+        note: "Signals are observational only. No simulated or real orders are created by this endpoint.",
+        latest_run: lastRun, pools: latest, analyses
       });
     }
     if (url.pathname === "/status") {
