@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { ema, rsi, bollinger, atr, donchian, calculateIndicators } from "../src/strategy.mjs";
+import { ema, rsi, bollinger, atr, donchian, calculateIndicators, aggregateCandles } from "../src/strategy.mjs";
 
 const candles = (closes, volume = 100) => closes.map((close, i) => ({
   open: close, high: close + 1, low: close - 1, close, volume,
@@ -46,4 +46,25 @@ test("indicator calculation rejects malformed OHLCV", () => {
   const series = candles(Array.from({ length: 60 }, (_, i) => 100 + i));
   series[10].high = 1;
   assert.throws(() => calculateIndicators(series), /inconsistent OHLCV/);
+});
+
+
+test("10m candles aggregate into aligned 30m candles", () => {
+  const input = [
+    { time: 0, open: 10, high: 12, low: 9, close: 11, volume: 2 },
+    { time: 600, open: 11, high: 13, low: 10, close: 12, volume: 3 },
+    { time: 1200, open: 12, high: 14, low: 11, close: 13, volume: 4 }
+  ];
+  assert.deepEqual(aggregateCandles(input), [{
+    time: 0, open: 10, high: 14, low: 9, close: 13, volume: 9
+  }]);
+});
+
+test("30m aggregation excludes incomplete or non-contiguous groups", () => {
+  const input = [
+    { time: 0, open: 10, high: 12, low: 9, close: 11, volume: 2 },
+    { time: 600, open: 11, high: 13, low: 10, close: 12, volume: 3 },
+    { time: 1800, open: 12, high: 14, low: 11, close: 13, volume: 4 }
+  ];
+  assert.deepEqual(aggregateCandles(input), []);
 });
