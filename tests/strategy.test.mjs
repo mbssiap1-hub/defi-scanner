@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { ema, rsi, bollinger, atr, donchian, calculateIndicators, aggregateCandles } from "../src/strategy.mjs";
+import { ema, rsi, bollinger, atr, donchian, calculateIndicators, aggregateCandles, backtestHybrid } from "../src/strategy.mjs";
 
 const candles = (closes, volume = 100) => closes.map((close, i) => ({
   open: close, high: close + 1, low: close - 1, close, volume,
@@ -67,4 +67,17 @@ test("30m aggregation excludes incomplete or non-contiguous groups", () => {
     { time: 1800, open: 12, high: 14, low: 11, close: 13, volume: 4 }
   ];
   assert.deepEqual(aggregateCandles(input), []);
+});
+
+
+test("backtest returns a stable zero-trade report when history is insufficient", () => {
+  const result = backtestHybrid(candles(Array.from({ length: 40 }, (_, i) => 100 + i)));
+  assert.equal(result.trades, 0);
+  assert.equal(result.initial_capital, 200);
+  assert.equal(result.final_equity, 200);
+  assert.equal(result.net_pnl, 0);
+});
+
+test("backtest rejects invalid cost assumptions", () => {
+  assert.throws(() => backtestHybrid([], { variableRatePerSide: -0.1 }), /Invalid backtest options/);
 });
