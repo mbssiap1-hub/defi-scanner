@@ -17,6 +17,9 @@ export default {
     if (url.pathname === "/api/analysis" && request.method === "GET") {
       return state.fetch("https://state/analysis");
     }
+    if (url.pathname === "/api/strategy-data" && request.method === "GET") {
+      return state.fetch("https://state/strategy-data");
+    }
     if (url.pathname === "/api/collect" && request.method === "POST") {
       return state.fetch("https://state/collect", { method: "POST", headers: { "x-collection-source": "manual" } });
     }
@@ -25,6 +28,9 @@ export default {
   async scheduled(controller, env, ctx) {
     const id = env.MARKET_STATE.idFromName("global");
     ctx.waitUntil(env.MARKET_STATE.get(id).fetch("https://state/collect", {
+      method: "POST", headers: { "x-collection-source": "cron" }
+    }));
+    ctx.waitUntil(env.MARKET_STATE.get(id).fetch("https://state/collect-ohlcv", {
       method: "POST", headers: { "x-collection-source": "cron" }
     }));
   }
@@ -48,6 +54,28 @@ export class MarketState {
       change_24h REAL
     )`);
     ctx.storage.sql.exec("CREATE INDEX IF NOT EXISTS idx_snapshots_time ON snapshots(collected_at)");
+    ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS ohlcv_candles (
+      network TEXT NOT NULL,
+      pool_address TEXT NOT NULL,
+      symbol TEXT NOT NULL,
+      timeframe TEXT NOT NULL,
+      candle_time INTEGER NOT NULL,
+      open REAL NOT NULL,
+      high REAL NOT NULL,
+      low REAL NOT NULL,
+      close REAL NOT NULL,
+      volume REAL NOT NULL,
+      PRIMARY KEY (network,pool_address,timeframe,candle_time)
+    )`);
+    ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS ohlcv_runs (
+      attempted_at INTEGER NOT NULL,
+      source TEXT NOT NULL,
+      network TEXT,
+      pool_address TEXT,
+      symbol TEXT,
+      candles_saved INTEGER NOT NULL,
+      error TEXT
+    )`);
     ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS collection_runs (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       attempted_at INTEGER NOT NULL,
@@ -113,6 +141,22 @@ export class MarketState {
         last_run: lastRun, asset_count: assets.length, assets
       });
     }
+    if (url.pathname === "/strategy-data") {
+      const latest = this.ctx.storage.sql.exec(
+        "SELECT network,pool_address,symbol,timeframe,COUNT(*) AS candle_count,MAX(candle_time) AS latest_candle FROM ohlcv_candles GROUP BY network,pool_address,symbol,timeframe ORDER BY latest_candle DESC LIMIT 30"
+      ).toArray();
+      const lastRun = this.ctx.storage.sql.exec(
+        "SELECT * FROM ohlcv_runs ORDER BY attempted_at DESC LIMIT 1"
+      ).toArray()[0] || null;
+      return json({
+        ok: true, mode: "data-validation-only",
+        source: "GeckoTerminal public OHLCV API",
+        timeframe: "5m", candle_limit_per_request: 200,
+        strategy_enabled: false,
+        note: "OHLCV candles are collected for validation only. No strategy signals or orders are executed.",
+        latest_run: lastRun, pools: latest
+      });
+    }
     if (url.pathname === "/status") {
       const rows = this.ctx.storage.sql.exec(
         "SELECT * FROM snapshots ORDER BY collected_at DESC LIMIT 100"
@@ -122,6 +166,52 @@ export class MarketState {
       ).toArray()[0] || null;
       const latest = rows.length ? rows[0].collected_at : null;
       return json({ ok: true, mode: "simulation-only", latest_collection: latest, count: rows.length, last_run: run, snapshots: rows });
+    }
+    if (url.pathname === "/collect-ohlcv" && request.method === "POST") {
+      const now = Date.now();
+      const last = this.ctx.storage.sql.exec("SELECT attempted_at FROM ohlcv_runs ORDER BY attempted_at DESC LIMIT 1").toArray()[0];
+      if (last && now - last.attempted_at < 50000) {
+        return json({ok:false,throttled:true,retry_after_seconds:Math.ceil((50000-(now-last.attempted_at))/1000)},429);
+      }
+      const latestPools = this.ctx.storage.sql.exec(
+        "SELECT s.symbol,s.chain_id,s.pair_address,s.collected_at FROM snapshots s JOIN (SELECT symbol,MAX(collected_at) AS t FROM snapshots GROUP BY symbol) x ON x.symbol=s.symbol AND x.t=s.collected_at ORDER BY s.collected_at DESC"
+      ).toArray();
+      const networkMap = {ethereum:"eth",solana:"solana",base:"base",arbitrum:"arbitrum",bsc:"bsc",polygon:"polygon_pos",avalanche:"avax"};
+      const candidates = latestPools.filter(x => networkMap[x.chain_id] && x.pair_address);
+      if (!candidates.length) {
+        this.ctx.storage.sql.exec("INSERT INTO ohlcv_runs VALUES (?,?,?,?,?,?,?)", now, "cron", null, null, null, 0, "No supported pool/network available yet");
+        return json({ok:false,candles_saved:0,error:"No supported pool/network available yet"});
+      }
+      const cursor = Number((await this.ctx.storage.get("ohlcv_cursor")) || 0) % candidates.length;
+      const chosen = candidates[cursor];
+      await this.ctx.storage.put("ohlcv_cursor", (cursor + 1) % candidates.length);
+      const network = networkMap[chosen.chain_id];
+      let saved = 0, errorText = null;
+      try {
+        const endpoint = "https://api.geckoterminal.com/api/v2/networks/" +
+          encodeURIComponent(network) + "/pools/" + encodeURIComponent(chosen.pair_address) +
+          "/ohlcv/minute?aggregate=5&limit=200&currency=usd&token=base";
+        const response = await fetch(endpoint, {headers:{accept:"application/json;version=20230203"}});
+        if (!response.ok) throw new Error("GeckoTerminal HTTP " + response.status);
+        const payload = await response.json();
+        const list = payload?.data?.attributes?.ohlcv_list || [];
+        for (const row of list) {
+          if (!Array.isArray(row) || row.length < 6) continue;
+          const [time,open,high,low,close,volume] = row.map(Number);
+          if (![time,open,high,low,close,volume].every(Number.isFinite) || high < low || volume < 0) continue;
+          this.ctx.storage.sql.exec(
+            "INSERT OR REPLACE INTO ohlcv_candles (network,pool_address,symbol,timeframe,candle_time,open,high,low,close,volume) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            network, chosen.pair_address, chosen.symbol, "5m", time, open, high, low, close, volume
+          );
+          saved++;
+        }
+        this.ctx.storage.sql.exec("DELETE FROM ohlcv_candles WHERE candle_time < ?", Math.floor(Date.now()/1000)-30*24*60*60);
+      } catch (error) {
+        errorText = String(error?.message || error);
+      }
+      this.ctx.storage.sql.exec("INSERT INTO ohlcv_runs VALUES (?,?,?,?,?,?,?)",
+        now, request.headers.get("x-collection-source") || "manual", network, chosen.pair_address, chosen.symbol, saved, errorText);
+      return json({ok:!errorText,candles_saved:saved,symbol:chosen.symbol,network,error:errorText});
     }
     if (url.pathname === "/collect" && request.method === "POST") {
       const now = Date.now();
