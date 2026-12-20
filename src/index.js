@@ -71,8 +71,13 @@ export class MarketState {
       }
       const now = Date.now();
       const assets = [];
-      for (const [symbol, samples] of bySymbol) {
-        const latest = samples[0];
+      for (const [symbol, symbolSamples] of bySymbol) {
+        const latest = symbolSamples[0];
+        // Compare only observations of the exact same trading pair.
+        // DexScreener symbol searches can return a different pair over time.
+        const samples = symbolSamples.filter(x =>
+          x.pair_address === latest.pair_address && x.chain_id === latest.chain_id
+        );
         const changeAt = (minutes) => {
           const target = latest.collected_at - minutes * 60 * 1000;
           const previous = samples.find(x => x.collected_at <= target);
