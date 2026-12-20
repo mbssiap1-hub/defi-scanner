@@ -148,11 +148,16 @@ export class MarketState {
       const lastRun = this.ctx.storage.sql.exec(
         "SELECT * FROM ohlcv_runs ORDER BY attempted_at DESC LIMIT 1"
       ).toArray()[0] || null;
+      const cooldownUntil = Number((await this.ctx.storage.get("gecko_cooldown_until")) || 0);
+      const now = Date.now();
       return json({
         ok: true, mode: "data-validation-only",
         source: "GeckoTerminal public OHLCV API",
         timeframe: "5m", candle_limit_per_request: 200,
         strategy_enabled: false,
+        retry_after_seconds: Math.max(0, Math.ceil((cooldownUntil - now) / 1000)),
+        next_attempt_not_before: cooldownUntil > now ? new Date(cooldownUntil).toISOString() : null,
+        rate_limit_count: Number((await this.ctx.storage.get("gecko_429_count")) || 0),
         note: "OHLCV candles are collected for validation only. No strategy signals or orders are executed.",
         latest_run: lastRun, pools: latest
       });
@@ -274,10 +279,16 @@ export class MarketState {
           }
           if (!response.ok) throw new Error("HTTP " + response.status);
           const data = await response.json();
-          const pairs = (data.pairs || []).filter(p => p.priceUsd && p.chainId && p.pairAddress);
+          // Only accept a pair whose base token symbol exactly matches the
+          // requested asset. This prevents a broad search result for ETH, BTC,
+          // etc. from silently selecting an unrelated token pair.
+          const pairs = (data.pairs || []).filter(p =>
+            p.priceUsd && p.chainId && p.pairAddress &&
+            String(p.baseToken?.symbol || "").toUpperCase() === symbol
+          );
           pairs.sort((a,b) => Number(b.liquidity?.usd || 0) - Number(a.liquidity?.usd || 0));
           const p = pairs[0];
-          if (!p) throw new Error("Aucune paire trouvée");
+          if (!p) throw new Error("Aucune paire avec baseToken exactement égal à " + symbol);
           this.ctx.storage.sql.exec(
             "INSERT INTO snapshots (collected_at,symbol,chain_id,pair_address,price_usd,liquidity_usd,volume_24h,change_5m,change_1h,change_24h) VALUES (?,?,?,?,?,?,?,?,?,?)",
             now, symbol, p.chainId, p.pairAddress, Number(p.priceUsd), Number(p.liquidity?.usd || 0),
