@@ -148,17 +148,18 @@ export class MarketState {
       const lastRun = this.ctx.storage.sql.exec(
         "SELECT * FROM ohlcv_runs ORDER BY attempted_at DESC LIMIT 1"
       ).toArray()[0] || null;
-      const cooldownUntil = Number((await this.ctx.storage.get("gecko_cooldown_until")) || 0);
+      const cooldownUntil = Number((await this.ctx.storage.get("dexpaprika_cooldown_until")) || 0);
       const now = Date.now();
       return json({
         ok: true, mode: "data-validation-only",
-        source: "GeckoTerminal public OHLCV API",
-        timeframe: "5m", candle_limit_per_request: 200,
-        strategy_enabled: false,
+        source: "DexPaprika public Pool OHLCV API",
+        timeframe: "10m", candle_limit_per_request: 1000,
+        plan: "free-key", strategy_enabled: false,
         retry_after_seconds: Math.max(0, Math.ceil((cooldownUntil - now) / 1000)),
         next_attempt_not_before: cooldownUntil > now ? new Date(cooldownUntil).toISOString() : null,
-        rate_limit_count: Number((await this.ctx.storage.get("gecko_429_count")) || 0),
-        note: "OHLCV candles are collected for validation only. No strategy signals or orders are executed.",
+        rate_limit_count: Number((await this.ctx.storage.get("dexpaprika_429_count")) || 0),
+        api_key_configured: Boolean(this.env.DEXPAPRIKA_API_KEY),
+        note: "Free-tier pool OHLCV: 10-minute candles, up to 7 days. Data validation only; no signals or orders are executed.",
         latest_run: lastRun, pools: latest
       });
     }
@@ -178,73 +179,92 @@ export class MarketState {
       if (last && now - last.attempted_at < 50000) {
         return json({ok:false,throttled:true,retry_after_seconds:Math.ceil((50000-(now-last.attempted_at))/1000)},429);
       }
-      // Respect GeckoTerminal rate limits across scheduled invocations.
-      // After HTTP 429, pause requests with capped exponential backoff instead
-      // of retrying every minute and extending the provider's rate limit.
-      const cooldownUntil = Number((await this.ctx.storage.get("gecko_cooldown_until")) || 0);
+      const cooldownUntil = Number((await this.ctx.storage.get("dexpaprika_cooldown_until")) || 0);
       if (now < cooldownUntil) {
         return json({
-          ok: false, throttled: true, provider: "GeckoTerminal",
-          retry_after_seconds: Math.ceil((cooldownUntil - now) / 1000),
-          note: "Collecte suspendue temporairement après une limitation HTTP 429."
-        }, 429);
+          ok:false, throttled:true, provider:"DexPaprika",
+          retry_after_seconds:Math.ceil((cooldownUntil-now)/1000),
+          note:"Collecte suspendue temporairement après une limitation du fournisseur."
+        },429);
+      }
+      const apiKey = this.env.DEXPAPRIKA_API_KEY;
+      if (!apiKey) {
+        const errorText = "Secret DEXPAPRIKA_API_KEY absent dans Cloudflare";
+        this.ctx.storage.sql.exec("INSERT INTO ohlcv_runs VALUES (?,?,?,?,?,?,?)",
+          now, "cron", null, null, null, 0, errorText);
+        return json({ok:false,candles_saved:0,error:errorText},500);
       }
       const latestPools = this.ctx.storage.sql.exec(
         "SELECT s.symbol,s.chain_id,s.pair_address,s.collected_at FROM snapshots s JOIN (SELECT symbol,MAX(collected_at) AS t FROM snapshots GROUP BY symbol) x ON x.symbol=s.symbol AND x.t=s.collected_at ORDER BY s.collected_at DESC"
       ).toArray();
-      const networkMap = {ethereum:"eth",solana:"solana",base:"base",arbitrum:"arbitrum",bsc:"bsc",polygon:"polygon_pos",avalanche:"avax"};
+      const networkMap = {
+        ethereum:"ethereum", solana:"solana", base:"base", arbitrum:"arbitrum",
+        bsc:"bsc", polygon:"polygon", avalanche:"avalanche", optimism:"optimism", sui:"sui"
+      };
       const candidates = latestPools.filter(x => networkMap[x.chain_id] && x.pair_address);
       if (!candidates.length) {
-        this.ctx.storage.sql.exec("INSERT INTO ohlcv_runs VALUES (?,?,?,?,?,?,?)", now, "cron", null, null, null, 0, "No supported pool/network available yet");
-        return json({ok:false,candles_saved:0,error:"No supported pool/network available yet"});
+        this.ctx.storage.sql.exec("INSERT INTO ohlcv_runs VALUES (?,?,?,?,?,?,?)",
+          now, "cron", null, null, null, 0, "Aucun pool avec réseau DexPaprika pris en charge");
+        return json({ok:false,candles_saved:0,error:"Aucun pool avec réseau DexPaprika pris en charge"});
       }
-      const cursor = Number((await this.ctx.storage.get("ohlcv_cursor")) || 0) % candidates.length;
+      const cursor = Number((await this.ctx.storage.get("dexpaprika_cursor")) || 0) % candidates.length;
       const chosen = candidates[cursor];
-      await this.ctx.storage.put("ohlcv_cursor", (cursor + 1) % candidates.length);
+      await this.ctx.storage.put("dexpaprika_cursor", (cursor + 1) % candidates.length);
       const network = networkMap[chosen.chain_id];
       let saved = 0, errorText = null;
       try {
-        const endpoint = "https://api.geckoterminal.com/api/v2/networks/" +
+        const endpoint = "https://api.dexpaprika.com/networks/" +
           encodeURIComponent(network) + "/pools/" + encodeURIComponent(chosen.pair_address) +
-          "/ohlcv/minute?aggregate=5&limit=200&currency=usd&token=base";
-        const response = await fetch(endpoint, {headers:{accept:"application/json;version=20230203"}});
+          "/ohlcv?start=-7d&interval=10m&limit=1000";
+        const response = await fetch(endpoint, {
+          headers: { "accept":"application/json", "Authorization":apiKey }
+        });
         if (response.status === 429) {
-          const previousCount = Number((await this.ctx.storage.get("gecko_429_count")) || 0);
+          const previousCount = Number((await this.ctx.storage.get("dexpaprika_429_count")) || 0);
           const rateLimitCount = previousCount + 1;
-          const exponentialSeconds = Math.min(3600, 300 * (2 ** Math.min(rateLimitCount - 1, 4)));
-          const headerSeconds = Number(response.headers.get("retry-after"));
-          const waitSeconds = Math.max(
-            Number.isFinite(headerSeconds) && headerSeconds > 0 ? headerSeconds : 0,
-            exponentialSeconds
-          );
-          await this.ctx.storage.put("gecko_429_count", rateLimitCount);
-          await this.ctx.storage.put("gecko_cooldown_until", Date.now() + waitSeconds * 1000);
-          throw new Error("GeckoTerminal HTTP 429, pause de " + waitSeconds + " secondes");
+          const backoffSeconds = Math.min(1800, 60 * (2 ** Math.min(rateLimitCount - 1, 4)));
+          const retryHeader = Number(response.headers.get("retry-after"));
+          const waitSeconds = Math.max(Number.isFinite(retryHeader) && retryHeader > 0 ? retryHeader : 0, backoffSeconds);
+          await this.ctx.storage.put("dexpaprika_429_count", rateLimitCount);
+          await this.ctx.storage.put("dexpaprika_cooldown_until", Date.now() + waitSeconds * 1000);
+          throw new Error("DexPaprika HTTP 429, pause de " + waitSeconds + " secondes");
         }
-        if (!response.ok) throw new Error("GeckoTerminal HTTP " + response.status);
+        if (!response.ok) {
+          const body = (await response.text()).slice(0, 300);
+          throw new Error("DexPaprika HTTP " + response.status + (body ? ": " + body : ""));
+        }
         const payload = await response.json();
-        await this.ctx.storage.put("gecko_429_count", 0);
-        await this.ctx.storage.put("gecko_cooldown_until", 0);
-        const list = payload?.data?.attributes?.ohlcv_list || [];
-        for (const row of list) {
-          if (!Array.isArray(row) || row.length < 6) continue;
-          const [time,open,high,low,close,volume] = row.map(Number);
-          // Keep closed 5-minute candles only; never feed an unfinished candle to indicators.
-          if (![time,open,high,low,close,volume].every(Number.isFinite) || high < low || volume < 0 ||
-              time + 5 * 60 > Math.floor(Date.now() / 1000)) continue;
+        const candles = Array.isArray(payload) ? payload :
+          (Array.isArray(payload?.data) ? payload.data :
+          (Array.isArray(payload?.ohlcv) ? payload.ohlcv : []));
+        if (!candles.length) throw new Error("Réponse OHLCV vide ou format inattendu");
+        const nowSeconds = Math.floor(Date.now() / 1000);
+        for (const row of candles) {
+          const time = Math.floor(Date.parse(row.time_open || row.time || "") / 1000);
+          const open = Number(row.open), high = Number(row.high), low = Number(row.low);
+          const close = Number(row.close), volume = Number(row.volume);
+          if (!Number.isFinite(time) || ![open,high,low,close,volume].every(Number.isFinite) ||
+              high < low || high < Math.max(open,close) || low > Math.min(open,close) || volume < 0) continue;
+          // Only persist fully closed 10-minute candles.
+          if (time + 10 * 60 > nowSeconds) continue;
           this.ctx.storage.sql.exec(
             "INSERT OR REPLACE INTO ohlcv_candles (network,pool_address,symbol,timeframe,candle_time,open,high,low,close,volume) VALUES (?,?,?,?,?,?,?,?,?,?)",
-            network, chosen.pair_address, chosen.symbol, "5m", time, open, high, low, close, volume
+            network, chosen.pair_address, chosen.symbol, "10m", time, open, high, low, close, volume
           );
           saved++;
         }
-        this.ctx.storage.sql.exec("DELETE FROM ohlcv_candles WHERE candle_time < ?", Math.floor(Date.now()/1000)-30*24*60*60);
+        await this.ctx.storage.put("dexpaprika_429_count", 0);
+        await this.ctx.storage.put("dexpaprika_cooldown_until", 0);
+        this.ctx.storage.sql.exec("DELETE FROM ohlcv_candles WHERE candle_time < ?", nowSeconds - 7*24*60*60);
       } catch (error) {
         errorText = String(error?.message || error);
       }
       this.ctx.storage.sql.exec("INSERT INTO ohlcv_runs VALUES (?,?,?,?,?,?,?)",
         now, request.headers.get("x-collection-source") || "manual", network, chosen.pair_address, chosen.symbol, saved, errorText);
-      return json({ok:!errorText,candles_saved:saved,symbol:chosen.symbol,network,error:errorText});
+      return json({
+        ok:!errorText, provider:"DexPaprika", timeframe:"10m",
+        candles_saved:saved, symbol:chosen.symbol, network, error:errorText
+      });
     }
     if (url.pathname === "/collect" && request.method === "POST") {
       const now = Date.now();
