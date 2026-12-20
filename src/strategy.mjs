@@ -209,3 +209,90 @@ export function evaluateHybridSignal(candles10m, candles30m, config = STRATEGY_C
     }
   };
 }
+
+
+// Historical walk-forward simulation. Signals are calculated only from candles
+// closed at index i; entries occur at the following candle open. If both stop
+// and target are touched in one candle, the stop is assumed first (conservative).
+export function backtestHybrid(candles10m, options = {}) {
+  const stake = Number(options.stake ?? 25);
+  const variableRatePerSide = Number(options.variableRatePerSide ?? 0.008);
+  const gasPerSide = Number(options.gasPerSide ?? 0.02);
+  const maxHoldingCandles = Number(options.maxHoldingCandles ?? 24);
+  if (!Array.isArray(candles10m) || !Number.isFinite(stake) || stake <= 0 ||
+      !Number.isFinite(variableRatePerSide) || variableRatePerSide < 0 ||
+      !Number.isFinite(gasPerSide) || gasPerSide < 0 ||
+      !Number.isInteger(maxHoldingCandles) || maxHoldingCandles < 1) {
+    throw new Error("Invalid backtest options");
+  }
+  const trades = [];
+  let equity = Number(options.initialCapital ?? 200);
+  let peakEquity = equity, maxDrawdownPct = 0;
+  let i = 0;
+  while (i < candles10m.length - 2) {
+    const history = candles10m.slice(0, i + 1);
+    let signal;
+    try {
+      const thirty = aggregateCandles(history, 600, 1800);
+      if (history.length < 50 || thirty.length < 50) { i++; continue; }
+      signal = evaluateHybridSignal(history, thirty);
+    } catch { i++; continue; }
+    if (signal.direction === "NONE" || !signal.risk || !Number.isFinite(signal.risk.stopDistance) ||
+        !Number.isFinite(signal.risk.targetDistance)) { i++; continue; }
+    const entryIndex = i + 1;
+    const entryBar = candles10m[entryIndex];
+    const entryPrice = Number(entryBar.open);
+    if (!(entryPrice > 0) || equity < stake + stake * variableRatePerSide + gasPerSide) {
+      i++; continue;
+    }
+    const side = signal.direction;
+    const stop = side === "LONG" ? entryPrice - signal.risk.stopDistance : entryPrice + signal.risk.stopDistance;
+    const target = side === "LONG" ? entryPrice + signal.risk.targetDistance : entryPrice - signal.risk.targetDistance;
+    const units = stake / entryPrice;
+    const entryFee = stake * variableRatePerSide + gasPerSide;
+    let exitIndex = Math.min(candles10m.length - 1, entryIndex + maxHoldingCandles);
+    let exitPrice = Number(candles10m[exitIndex].close);
+    let exitReason = "TIME";
+    for (let j = entryIndex; j <= exitIndex; j++) {
+      const bar = candles10m[j], high = Number(bar.high), low = Number(bar.low);
+      const stopHit = side === "LONG" ? low <= stop : high >= stop;
+      const targetHit = side === "LONG" ? high >= target : low <= target;
+      if (stopHit) {
+        exitIndex = j; exitPrice = stop; exitReason = "STOP"; break;
+      }
+      if (targetHit) {
+        exitIndex = j; exitPrice = target; exitReason = "TARGET"; break;
+      }
+    }
+    const grossPnl = side === "LONG" ? units * (exitPrice - entryPrice) : units * (entryPrice - exitPrice);
+    const exitFee = Math.max(0, stake + grossPnl) * variableRatePerSide + gasPerSide;
+    const netPnl = grossPnl - entryFee - exitFee;
+    equity += netPnl;
+    peakEquity = Math.max(peakEquity, equity);
+    maxDrawdownPct = Math.max(maxDrawdownPct, peakEquity > 0 ? (peakEquity - equity) / peakEquity * 100 : 0);
+    trades.push({
+      side, entry_time: Number(entryBar.time), exit_time: Number(candles10m[exitIndex].time),
+      entry_price: entryPrice, exit_price: exitPrice, stop, target, exit_reason: exitReason,
+      gross_pnl: Number(grossPnl.toFixed(6)), fees_estimated: Number((entryFee + exitFee).toFixed(6)),
+      net_pnl: Number(netPnl.toFixed(6)), equity_after: Number(equity.toFixed(6))
+    });
+    i = exitIndex + 1;
+  }
+  const wins = trades.filter(t => t.net_pnl > 0).length;
+  const losses = trades.filter(t => t.net_pnl < 0).length;
+  const grossProfit = trades.filter(t => t.net_pnl > 0).reduce((s,t)=>s+t.net_pnl,0);
+  const grossLoss = -trades.filter(t => t.net_pnl < 0).reduce((s,t)=>s+t.net_pnl,0);
+  return {
+    initial_capital: Number(options.initialCapital ?? 200),
+    final_equity: Number(equity.toFixed(2)),
+    net_pnl: Number((equity - Number(options.initialCapital ?? 200)).toFixed(2)),
+    trades: trades.length, wins, losses,
+    win_rate_pct: trades.length ? Number((wins / trades.length * 100).toFixed(1)) : null,
+    profit_factor: grossLoss > 0 ? Number((grossProfit / grossLoss).toFixed(3)) : null,
+    max_drawdown_pct: Number(maxDrawdownPct.toFixed(2)),
+    assumptions: { timeframe: "10m", stake, variable_fee_slippage_per_side_pct: variableRatePerSide * 100,
+      gas_per_side: gasPerSide, max_holding_candles: maxHoldingCandles,
+      entry: "next candle open", same_candle_stop_and_target: "stop first", overlapping_positions: false },
+    trade_log: trades
+  };
+}
