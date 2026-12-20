@@ -1,0 +1,49 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { ema, rsi, bollinger, atr, donchian, calculateIndicators } from "../src/strategy.mjs";
+
+const candles = (closes, volume = 100) => closes.map((close, i) => ({
+  open: close, high: close + 1, low: close - 1, close, volume,
+  time: i
+}));
+
+test("EMA uses SMA seed and exponential smoothing", () => {
+  assert.equal(ema([1, 2, 3, 4, 5], 3), 4);
+});
+
+test("RSI returns 100 for a strictly rising series", () => {
+  assert.equal(rsi([1, 2, 3, 4, 5, 6], 3), 100);
+});
+
+test("RSI returns 0 for a strictly falling series", () => {
+  assert.equal(rsi([6, 5, 4, 3, 2, 1], 3), 0);
+});
+
+test("Bollinger bands are symmetric around the SMA", () => {
+  const result = bollinger([1, 2, 3, 4, 5], 5, 2);
+  assert.equal(result.middle, 3);
+  assert.ok(Math.abs((result.upper + result.lower) / 2 - 3) < 1e-12);
+  assert.ok(result.upper > result.middle && result.lower < result.middle);
+});
+
+test("ATR is positive and uses true range", () => {
+  const result = atr(candles(Array.from({ length: 20 }, (_, i) => 100 + i)), 14);
+  assert.ok(result > 0);
+});
+
+test("Donchian excludes the current breakout candle", () => {
+  const series = candles(Array.from({ length: 21 }, (_, i) => i + 10));
+  series[20] = { open: 100, high: 105, low: 99, close: 104, volume: 100 };
+  const channel = donchian(series, 20, true);
+  assert.equal(channel.upper, 30);
+});
+
+test("indicator calculation rejects insufficient history", () => {
+  assert.throws(() => calculateIndicators(candles([1, 2, 3])), /insufficient candle history/);
+});
+
+test("indicator calculation rejects malformed OHLCV", () => {
+  const series = candles(Array.from({ length: 60 }, (_, i) => 100 + i));
+  series[10].high = 1;
+  assert.throws(() => calculateIndicators(series), /inconsistent OHLCV/);
+});
