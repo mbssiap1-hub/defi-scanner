@@ -30,7 +30,7 @@ L'endpoint `/api/analysis` est destiné à une future intégration d'analyse en 
 
 ## Limites de validation
 
-La stratégie `src/strategy.mjs` contient des indicateurs et une fonction de backtest, mais elle n'est pas encore reliée au scanner affiché dans `index.html`. Les garde-fous ci-dessus ne remplacent pas un backtest complet avec historiques OHLCV fiables, frais réellement configurés par réseau, slippage et tests hors échantillon. Aucune utilisation avec des fonds réels n'est prévue à ce stade.
+La stratégie `src/strategy.mjs` est appelée par le Worker Cloudflare pour le backtesting historique. L'interface `index.html` possède une section de consultation des résultats et un champ pour configurer l'URL HTTPS du Worker. La connexion doit être vérifiée depuis le navigateur. Les garde-fous du simulateur ne remplacent pas un backtest complet avec historiques OHLCV fiables, frais réellement configurés par réseau, slippage et tests hors échantillon. Aucune utilisation avec des fonds réels n'est prévue à ce stade.
 
 
 ## Données historiques OHLCV
@@ -39,4 +39,9 @@ Le module `src/geckoterminal.mjs` ajoute un adaptateur en lecture seule vers l'A
 
 L'API publique GeckoTerminal est en bêta, ses limites d'appels peuvent varier et la documentation indique un plafond d'environ 10 appels par minute selon la charge. L'adaptateur doit donc être appelé à la demande, avec cache et limitation de fréquence, et non une fois par token à chaque rafraîchissement du scanner. Voir https://api.geckoterminal.com/docs/index.html.
 
-Le backtest hybride demande au moins 150 bougies 10 minutes pour disposer de l'historique nécessaire aux indicateurs 30 minutes. Les résultats restent une simulation : les frais, le slippage et le gaz doivent être configurés selon le réseau et le pool. L'adaptateur OHLCV n'est pas encore branché à l'interface de trading et ne déclenche aucun ordre.
+Le backtest hybride demande au moins 150 bougies 10 minutes pour disposer de l'historique nécessaire aux indicateurs 30 minutes. Les résultats restent une simulation : les frais, le slippage et le gaz doivent être configurés selon le réseau et le pool. L'adaptateur GeckoTerminal reste indépendant du collecteur DexPaprika déjà utilisé par le Worker. Il n'est pas appelé automatiquement par le backtest. Aucun de ces modules ne déclenche d'ordre.
+
+
+## Interface de backtesting
+
+La page affiche une section « Backtesting historique ». Si le Worker n'est pas servi sur le même domaine que la page, renseigner son URL HTTPS `workers.dev` dans « Connexion au Worker Cloudflare », puis utiliser « Enregistrer et tester ». La vérification appelle `GET /api/health`. Le bouton « Lancer le test » appelle ensuite `GET /api/backtest`. L'URL est conservée dans le stockage local du navigateur. Sur GitHub Pages, l'URL du Worker doit donc être renseignée, car `/api/backtest` n'est pas automatiquement routé vers Cloudflare.
