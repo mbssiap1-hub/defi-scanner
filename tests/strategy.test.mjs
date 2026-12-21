@@ -118,5 +118,7 @@ test("aggregation restarts after a missing 10m candle", () => {
     { time: 2400, open: 12, high: 14, low: 11, close: 13, volume: 1 },
     { time: 3000, open: 13, high: 15, low: 12, close: 14, volume: 1 }
   ];
-  assert.deepEqual(aggregateCandles(input), []);
+  assert.deepEqual(aggregateCandles(input), [{
+    time: 1800, open: 11, high: 15, low: 10, close: 14, volume: 3
+  }]);
 });
