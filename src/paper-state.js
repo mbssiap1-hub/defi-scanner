@@ -10,27 +10,34 @@ export class PaperState {
   constructor(ctx, env) {
     this.ctx = ctx;
     this.env = env;
-    ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS paper_account (
-      id INTEGER PRIMARY KEY CHECK(id=1), cash REAL NOT NULL, enabled INTEGER NOT NULL,
-      created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
-    )`);
-    ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS paper_positions (
-      id TEXT PRIMARY KEY, symbol TEXT NOT NULL, network TEXT NOT NULL, pool_address TEXT NOT NULL,
-      side TEXT NOT NULL, stake REAL NOT NULL, entry_price REAL NOT NULL, entry_fee REAL NOT NULL,
-      stop_price REAL NOT NULL, target_price REAL NOT NULL, opened_at INTEGER NOT NULL
-    )`);
-    ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS paper_trades (
-      id TEXT PRIMARY KEY, symbol TEXT NOT NULL, network TEXT NOT NULL, pool_address TEXT NOT NULL,
-      side TEXT NOT NULL, stake REAL NOT NULL, entry_price REAL NOT NULL, exit_price REAL NOT NULL,
-      entry_fee REAL NOT NULL, exit_fee REAL NOT NULL, pnl REAL NOT NULL, reason TEXT NOT NULL,
-      opened_at INTEGER NOT NULL, closed_at INTEGER NOT NULL
-    )`);
-    ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS paper_cooldowns (
-      pool_address TEXT PRIMARY KEY, until_at INTEGER NOT NULL
-    )`);
+    // Create SQLite tables once per Durable Object, not on every instantiation.
+    this.ready = ctx.blockConcurrencyWhile(async () => {
+      if (await ctx.storage.get("paper_schema_v1")) return;
+          this.ctx = ctx;
+          this.env = env;
+          ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS paper_account (
+            id INTEGER PRIMARY KEY CHECK(id=1), cash REAL NOT NULL, enabled INTEGER NOT NULL,
+            created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+          )`);
+          ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS paper_positions (
+            id TEXT PRIMARY KEY, symbol TEXT NOT NULL, network TEXT NOT NULL, pool_address TEXT NOT NULL,
+            side TEXT NOT NULL, stake REAL NOT NULL, entry_price REAL NOT NULL, entry_fee REAL NOT NULL,
+            stop_price REAL NOT NULL, target_price REAL NOT NULL, opened_at INTEGER NOT NULL
+          )`);
+          ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS paper_trades (
+            id TEXT PRIMARY KEY, symbol TEXT NOT NULL, network TEXT NOT NULL, pool_address TEXT NOT NULL,
+            side TEXT NOT NULL, stake REAL NOT NULL, entry_price REAL NOT NULL, exit_price REAL NOT NULL,
+            entry_fee REAL NOT NULL, exit_fee REAL NOT NULL, pnl REAL NOT NULL, reason TEXT NOT NULL,
+            opened_at INTEGER NOT NULL, closed_at INTEGER NOT NULL
+          )`);
+          ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS paper_cooldowns (
+            pool_address TEXT PRIMARY KEY, until_at INTEGER NOT NULL
+          )`);
+      await ctx.storage.put("paper_schema_v1", true);
+    });
   }
-
   async fetch(request) {
+    await this.ready;
     // One-time safety migration: stop any previously enabled paper account
     // without deleting cash, positions, trades, or cooldown history.
     const safetyMigration = await this.ctx.storage.get("paper_default_off_v1");
