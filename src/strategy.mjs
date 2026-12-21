@@ -27,6 +27,7 @@ function validateCandles(candles, minimum, label) {
   if (!Array.isArray(candles) || candles.length < minimum) {
     throw new Error(label + ": insufficient candle history, need " + minimum);
   }
+  let previousTime = null;
   for (const c of candles) {
     if (!c || !["open", "high", "low", "close", "volume"].every(k => validNumber(c[k]))) {
       throw new Error(label + ": invalid OHLCV candle");
@@ -34,8 +35,16 @@ function validateCandles(candles, minimum, label) {
     if (Number(c.high) < Number(c.low) ||
         Number(c.high) < Math.max(Number(c.open), Number(c.close)) ||
         Number(c.low) > Math.min(Number(c.open), Number(c.close)) ||
-        Number(c.volume) < 0) {
+        Number(c.volume) < 0 ||
+        Number(c.open) <= 0 || Number(c.close) <= 0 || Number(c.low) <= 0) {
       throw new Error(label + ": inconsistent OHLCV candle");
+    }
+    if (c.time !== undefined) {
+      const time = Number(c.time);
+      if (!Number.isFinite(time) || (previousTime !== null && time <= previousTime)) {
+        throw new Error(label + ": candle timestamps must be strictly increasing");
+      }
+      previousTime = time;
     }
   }
 }
