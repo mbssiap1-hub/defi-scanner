@@ -8,6 +8,10 @@ L'application peut ensuite être ajoutée à l'écran d'accueil Android depuis C
 ## Limites
 Données publiques DexScreener en USD. Valorisation EUR simplifiée, sans taux FX vérifié. Frais 0,6 % par côté utilisés uniquement comme hypothèse. Gaz, slippage et impact de marché non modélisés. Les données se rafraîchissent lorsque la page est ouverte. Pas de wallet, pas de clés privées, aucun ordre réel.
 
+## État opérationnel Cloudflare
+
+Le déclencheur Cron a été suspendu le 21 décembre 2026 après dépassement du quota gratuit d’écritures Durable Objects. Ne pas réactiver de collecte planifiée avant d’avoir réduit les écritures et validé les quotas. Les endpoints qui lisent les Durable Objects peuvent rester indisponibles jusqu’au rétablissement du quota.
+
 ## API Cloudflare en lecture seule
 
 Le Worker Cloudflare expose les routes suivantes :
