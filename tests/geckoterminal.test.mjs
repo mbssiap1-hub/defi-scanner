@@ -19,21 +19,21 @@ test("parses and sorts GeckoTerminal OHLCV rows", () => {
 
 test("fetches closed 5m candles and aggregates into 10m candles", async () => {
   const now = 10_000_000;
-  const start = Math.floor(now/300)*300 - 300*240;
-  const rows = Array.from({length:240},(_,i)=>{
+  const start = Math.floor(now/300)*300 - 300*320;
+  const rows = Array.from({length:320},(_,i)=>{
     const t=start+i*300, p=100+i;
     return [t,p,p+2,p-2,p+1,10+i];
   }).reverse();
   let requested = "";
   const result = await fetchPoolCandles10m("ethereum","0x"+"1".repeat(40),{
-    now:now*1000, limit:300,
+    now:now*1000, limit:400,
     fetchImpl: async (url) => {
       requested=String(url);
       return {ok:true,json:async()=>({data:{attributes:{ohlcv_list:rows}}})};
     }
   });
   assert.match(requested,/ohlcv\/minute\?aggregate=5/);
-  assert.ok(result.candles.length>=100);
+  assert.ok(result.candles.length>=150);
   assert.equal(result.candles[0].open,rows.at(-1)[1]);
   assert.equal(result.candles[0].volume,rows.at(-1)[5]+rows.at(-2)[5]);
 });
