@@ -318,7 +318,7 @@ export class MarketState {
       try {
         const endpoint = "https://api.dexpaprika.com/networks/" +
           encodeURIComponent(network) + "/pools/" + encodeURIComponent(chosen.pair_address) +
-          "/ohlcv?start=-7d&interval=10m&limit=1000";
+          "/ohlcv?start=-7d&interval=10m&limit=150";
         const response = await fetch(endpoint, {
           headers: { "accept":"application/json", "Authorization":apiKey }
         });
@@ -400,16 +400,16 @@ export class MarketState {
       const lastRun = this.ctx.storage.sql.exec(
         "SELECT attempted_at FROM collection_runs ORDER BY attempted_at DESC LIMIT 1"
       ).toArray()[0];
-      if (lastRun && now - lastRun.attempted_at < 30000) {
-        return json({ ok: false, throttled: true, retry_after_seconds: Math.ceil((30000 - (now - lastRun.attempted_at)) / 1000) }, 429);
+      if (lastRun && now - lastRun.attempted_at < 15 * 60 * 1000) {
+        return json({ ok: false, throttled: true, retry_after_seconds: Math.ceil((15 * 60 * 1000 - (now - lastRun.attempted_at)) / 1000), note: "Collecte manuelle limitée à une fois toutes les 15 minutes pour protéger le quota gratuit." }, 429);
       }
       const source = request.headers.get("x-collection-source") || "manual";
       let saved = 0;
       const errors = [];
-      // Rotate through the 20 symbols: only 5 requests per scheduled run.
-      // With the 15-minute cron, each symbol is refreshed about once per hour.
+      // Rotate through the 20 symbols: only 3 requests per manual batch.
+      // This limits provider calls and Durable Object row writes while the free quota is constrained.
       const cursor = Number((await this.ctx.storage.get("symbol_cursor")) || 0) % SYMBOLS.length;
-      const selected = Array.from({length: Math.min(5, SYMBOLS.length)}, (_, i) =>
+      const selected = Array.from({length: Math.min(3, SYMBOLS.length)}, (_, i) =>
         SYMBOLS[(cursor + i) % SYMBOLS.length]
       );
       await this.ctx.storage.put("symbol_cursor", (cursor + selected.length) % SYMBOLS.length);
@@ -449,10 +449,20 @@ export class MarketState {
         }
         if (i < selected.length - 1) await new Promise(resolve => setTimeout(resolve, 1200));
       }
-      this.ctx.storage.sql.exec("INSERT INTO collection_runs (attempted_at,source,symbols_saved,error_count,errors) VALUES (?,?,?,?,?)",
-        now, source, saved, errors.length, JSON.stringify(errors));
-      this.ctx.storage.sql.exec("DELETE FROM snapshots WHERE collected_at < ?", Date.now() - 7*24*60*60*1000);
-      this.ctx.storage.sql.exec("DELETE FROM collection_runs WHERE attempted_at < ?", Date.now() - 7*24*60*60*1000);
+      // Do not write a journal row for successful batches. Snapshot rows already
+      // prove successful collection; persist only failures for diagnostics.
+      if (errors.length) {
+        this.ctx.storage.sql.exec("INSERT INTO collection_runs (attempted_at,source,symbols_saved,error_count,errors) VALUES (?,?,?,?,?)",
+          now, source, saved, errors.length, JSON.stringify(errors));
+      }
+      // Retention cleanup is infrequent, not part of every collection.
+      const lastCleanup = Number((await this.ctx.storage.get("market_retention_cleanup_at")) || 0);
+      if (now - lastCleanup >= 24 * 60 * 60 * 1000) {
+        const cutoff = now - 7 * 24 * 60 * 60 * 1000;
+        this.ctx.storage.sql.exec("DELETE FROM snapshots WHERE collected_at < ?", cutoff);
+        this.ctx.storage.sql.exec("DELETE FROM collection_runs WHERE attempted_at < ?", cutoff);
+        await this.ctx.storage.put("market_retention_cleanup_at", now);
+      }
       return json({ ok: saved > 0, collected_at: now, source, symbols_saved: saved, error_count: errors.length, errors });
     }
     return json({ error: "Not found" }, 404);
