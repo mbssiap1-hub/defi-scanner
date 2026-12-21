@@ -378,9 +378,9 @@ export class MarketState {
       } catch (error) {
         errorText = String(error?.message || error);
       }
-      // Keep successful collection history sparse. Failures are retained for diagnosis,
-      // while successful runs are recorded only when new candles were inserted.
-      if (errorText || saved > 0) {
+      // Persist only failures. Successful OHLCV runs are reflected in candle storage;
+      // writing one journal row every cron cycle would consume the free-tier write budget.
+      if (errorText) {
         this.ctx.storage.sql.exec("INSERT INTO ohlcv_runs VALUES (?,?,?,?,?,?,?)",
           now, request.headers.get("x-collection-source") || "manual", network, chosen.pair_address, chosen.symbol, saved, errorText);
       }
