@@ -1,4 +1,5 @@
 import { aggregateCandles, diagnoseAggregation, evaluateHybridSignal, backtestHybrid } from "./strategy.mjs";
+import { PaperState } from "./paper-state.js";
 const SYMBOLS = ["ETH","BTC","SOL","BNB","XRP","DOGE","LINK","UNI","AAVE","ONDO","ARB","OP","PEPE","SHIB","SUI","AVAX","MKR","CRV","LDO","PENDLE"];
 
 export default {
@@ -27,7 +28,12 @@ export default {
     if (url.pathname === "/api/collect" && request.method === "POST") {
       return state.fetch("https://state/collect", { method: "POST", headers: { "x-collection-source": "manual" } });
     }
-    return json({ error: "Not found", endpoints: ["/api/health", "GET /api/status", "POST /api/collect"] }, 404);
+    const paperId = env.PAPER_STATE.idFromName("global");
+    const paper = env.PAPER_STATE.get(paperId);
+    if (url.pathname === "/api/paper/status" && request.method === "GET") return paper.fetch("https://paper/status");
+    if (url.pathname === "/api/paper/start" && request.method === "POST") return paper.fetch("https://paper/start", {method:"POST"});
+    if (url.pathname === "/api/paper/stop" && request.method === "POST") return paper.fetch("https://paper/stop", {method:"POST"});
+    return json({ error: "Not found", endpoints: ["/api/health", "GET /api/status", "GET /api/paper/status", "POST /api/paper/start", "POST /api/paper/stop"] }, 404);
   },
   async scheduled(controller, env, ctx) {
     const id = env.MARKET_STATE.idFromName("global");
@@ -37,6 +43,8 @@ export default {
     ctx.waitUntil(env.MARKET_STATE.get(id).fetch("https://state/collect-ohlcv", {
       method: "POST", headers: { "x-collection-source": "cron" }
     }));
+    const paperId = env.PAPER_STATE.idFromName("global");
+    ctx.waitUntil(env.PAPER_STATE.get(paperId).fetch("https://paper/tick", {method:"POST"}));
   }
 };
 
