@@ -6,9 +6,13 @@
   "workers_dev": true,
   "triggers": { "crons": ["* * * * *"] },
   "durable_objects": {
-    "bindings": [{ "name": "MARKET_STATE", "class_name": "MarketState" }]
+    "bindings": [
+      { "name": "MARKET_STATE", "class_name": "MarketState" },
+      { "name": "PAPER_STATE", "class_name": "PaperState" }
+    ]
   },
   "migrations": [
-    { "tag": "v1", "new_sqlite_classes": ["MarketState"] }
+    { "tag": "v1", "new_sqlite_classes": ["MarketState"] },
+    { "tag": "v2", "new_sqlite_classes": ["PaperState"] }
   ]
 }
