@@ -68,7 +68,7 @@ export async function fetchPoolCandles10m(chainId, poolAddress, options = {}) {
       group = [];
     }
   }
-  if (result.length < 100) throw new Error("Insufficient closed OHLCV history: " + result.length + " ten-minute candles");
+  if (result.length < 150) throw new Error("Insufficient closed OHLCV history: need 150 ten-minute candles, received " + result.length);
   return {
     network, poolAddress, source: "GeckoTerminal public API",
     sourceTimeframe: "5m", timeframe: "10m",
