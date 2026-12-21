@@ -53,53 +53,60 @@ export class MarketState {
   constructor(ctx, env) {
     this.ctx = ctx;
     this.env = env;
-    ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS snapshots (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      collected_at INTEGER NOT NULL,
-      symbol TEXT NOT NULL,
-      chain_id TEXT,
-      pair_address TEXT,
-      price_usd REAL,
-      liquidity_usd REAL,
-      volume_24h REAL,
-      change_5m REAL,
-      change_1h REAL,
-      change_24h REAL
-    )`);
-    ctx.storage.sql.exec("CREATE INDEX IF NOT EXISTS idx_snapshots_time ON snapshots(collected_at)");
-    ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS ohlcv_candles (
-      network TEXT NOT NULL,
-      pool_address TEXT NOT NULL,
-      symbol TEXT NOT NULL,
-      timeframe TEXT NOT NULL,
-      candle_time INTEGER NOT NULL,
-      open REAL NOT NULL,
-      high REAL NOT NULL,
-      low REAL NOT NULL,
-      close REAL NOT NULL,
-      volume REAL NOT NULL,
-      PRIMARY KEY (network,pool_address,timeframe,candle_time)
-    )`);
-    ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS ohlcv_runs (
-      attempted_at INTEGER NOT NULL,
-      source TEXT NOT NULL,
-      network TEXT,
-      pool_address TEXT,
-      symbol TEXT,
-      candles_saved INTEGER NOT NULL,
-      error TEXT
-    )`);
-    ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS collection_runs (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      attempted_at INTEGER NOT NULL,
-      source TEXT NOT NULL,
-      symbols_saved INTEGER NOT NULL,
-      error_count INTEGER NOT NULL,
-      errors TEXT NOT NULL
-    )`);
+    // SQLite schema is initialized once per Durable Object, not on every wake-up.
+    this.ready = ctx.blockConcurrencyWhile(async () => {
+      if (await ctx.storage.get("market_schema_v1")) return;
+          this.ctx = ctx;
+          this.env = env;
+          ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS snapshots (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            collected_at INTEGER NOT NULL,
+            symbol TEXT NOT NULL,
+            chain_id TEXT,
+            pair_address TEXT,
+            price_usd REAL,
+            liquidity_usd REAL,
+            volume_24h REAL,
+            change_5m REAL,
+            change_1h REAL,
+            change_24h REAL
+          )`);
+          ctx.storage.sql.exec("CREATE INDEX IF NOT EXISTS idx_snapshots_time ON snapshots(collected_at)");
+          ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS ohlcv_candles (
+            network TEXT NOT NULL,
+            pool_address TEXT NOT NULL,
+            symbol TEXT NOT NULL,
+            timeframe TEXT NOT NULL,
+            candle_time INTEGER NOT NULL,
+            open REAL NOT NULL,
+            high REAL NOT NULL,
+            low REAL NOT NULL,
+            close REAL NOT NULL,
+            volume REAL NOT NULL,
+            PRIMARY KEY (network,pool_address,timeframe,candle_time)
+          )`);
+          ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS ohlcv_runs (
+            attempted_at INTEGER NOT NULL,
+            source TEXT NOT NULL,
+            network TEXT,
+            pool_address TEXT,
+            symbol TEXT,
+            candles_saved INTEGER NOT NULL,
+            error TEXT
+          )`);
+          ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS collection_runs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            attempted_at INTEGER NOT NULL,
+            source TEXT NOT NULL,
+            symbols_saved INTEGER NOT NULL,
+            error_count INTEGER NOT NULL,
+            errors TEXT NOT NULL
+          )`);
+      await ctx.storage.put("market_schema_v1", true);
+    });
   }
-
   async fetch(request) {
+    await this.ready;
     const url = new URL(request.url);
     if (url.pathname === "/analysis") {
       const rows = this.ctx.storage.sql.exec(
