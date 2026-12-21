@@ -1,5 +1,6 @@
 import { aggregateCandles, diagnoseAggregation, evaluateHybridSignal, backtestHybrid } from "./strategy.mjs";
 import { PaperState } from "./paper-state.js";
+export { PaperState } from "./paper-state.js";
 const SYMBOLS = ["ETH","BTC","SOL","BNB","XRP","DOGE","LINK","UNI","AAVE","ONDO","ARB","OP","PEPE","SHIB","SUI","AVAX","MKR","CRV","LDO","PENDLE"];
 
 export default {
