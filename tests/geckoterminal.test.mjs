@@ -20,13 +20,13 @@ test("parses and sorts GeckoTerminal OHLCV rows", () => {
 test("fetches closed 5m candles and aggregates into 10m candles", async () => {
   const now = 10_000_000;
   const start = Math.floor(now/300)*300 - 300*8;
-  const rows = Array.from({length:8},(_,i)=>{
+  const rows = Array.from({length:240},(_,i)=>{
     const t=start+i*300, p=100+i;
     return [t,p,p+2,p-2,p+1,10+i];
   }).reverse();
   let requested = "";
   const result = await fetchPoolCandles10m("ethereum","0x"+"1".repeat(40),{
-    now:now*1000, limit:100,
+    now:now*1000, limit:300,
     fetchImpl: async (url) => {
       requested=String(url);
       return {ok:true,json:async()=>({data:{attributes:{ohlcv_list:rows}}})};
