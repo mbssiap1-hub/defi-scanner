@@ -95,3 +95,26 @@ test("aggregation diagnostics identify aligned, incomplete and duplicate candles
   assert.equal(result.incomplete_target_buckets, 1);
   assert.equal(result.gaps_over_source_interval, 1);
 });
+
+
+test("consecutive candles aggregate even when not aligned to the wall clock", () => {
+  const input = [
+    { time: 600, open: 10, high: 12, low: 9, close: 11, volume: 2 },
+    { time: 1200, open: 11, high: 13, low: 10, close: 12, volume: 3 },
+    { time: 1800, open: 12, high: 14, low: 11, close: 13, volume: 4 }
+  ];
+  assert.deepEqual(aggregateCandles(input), [{
+    time: 600, open: 10, high: 14, low: 9, close: 13, volume: 9
+  }]);
+});
+
+test("aggregation restarts after a missing 10m candle", () => {
+  const input = [
+    { time: 0, open: 10, high: 11, low: 9, close: 10, volume: 1 },
+    { time: 600, open: 10, high: 12, low: 9, close: 11, volume: 1 },
+    { time: 1800, open: 11, high: 13, low: 10, close: 12, volume: 1 },
+    { time: 2400, open: 12, high: 14, low: 11, close: 13, volume: 1 },
+    { time: 3000, open: 13, high: 15, low: 12, close: 14, volume: 1 }
+  ];
+  assert.deepEqual(aggregateCandles(input), []);
+});
