@@ -1,4 +1,4 @@
-import { aggregateCandles, evaluateHybridSignal, backtestHybrid } from "./strategy.mjs";
+import { aggregateCandles, diagnoseAggregation, evaluateHybridSignal, backtestHybrid } from "./strategy.mjs";
 const SYMBOLS = ["ETH","BTC","SOL","BNB","XRP","DOGE","LINK","UNI","AAVE","ONDO","ARB","OP","PEPE","SHIB","SUI","AVAX","MKR","CRV","LDO","PENDLE"];
 
 export default {
@@ -203,6 +203,7 @@ export class MarketState {
           time: Number(row.candle_time), open: Number(row.open), high: Number(row.high),
           low: Number(row.low), close: Number(row.close), volume: Number(row.volume)
         }));
+        const aggregationDiagnostics = diagnoseAggregation(tenMinute, 600, 1800);
         const thirtyMinute = aggregateCandles(tenMinute, 600, 1800);
         const ready = tenMinute.length >= 50 && thirtyMinute.length >= 50;
         let analysis = null, analysisError = null;
@@ -232,6 +233,7 @@ export class MarketState {
         analyses.push({
           network: pool.network, pool_address: pool.pool_address, symbol: pool.symbol,
           candles_10m: tenMinute.length, candles_30m: thirtyMinute.length,
+          aggregation_diagnostics: aggregationDiagnostics,
           ready, direction: analysis?.direction || "INSUFFICIENT_DATA",
           analysis, error: analysisError
         });
