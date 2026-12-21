@@ -278,10 +278,17 @@ export class MarketState {
     }
     if (url.pathname === "/collect-ohlcv" && request.method === "POST") {
       const now = Date.now();
-      const last = this.ctx.storage.sql.exec("SELECT attempted_at FROM ohlcv_runs ORDER BY attempted_at DESC LIMIT 1").toArray()[0];
-      if (last && now - last.attempted_at < 50000) {
-        return json({ok:false,throttled:true,retry_after_seconds:Math.ceil((50000-(now-last.attempted_at))/1000)},429);
+      const lastAttempt = Number((await this.ctx.storage.get("ohlcv_last_attempt")) || 0);
+      const minIntervalMs = 15 * 60 * 1000;
+      if (lastAttempt && now - lastAttempt < minIntervalMs) {
+        return json({
+          ok:false, throttled:true,
+          retry_after_seconds:Math.ceil((minIntervalMs-(now-lastAttempt))/1000)
+        },429);
       }
+      // Persist throttle independently of the failure journal: successful runs
+      // are intentionally not written to SQLite.
+      await this.ctx.storage.put("ohlcv_last_attempt", now);
       const cooldownUntil = Number((await this.ctx.storage.get("dexpaprika_cooldown_until")) || 0);
       if (now < cooldownUntil) {
         return json({
@@ -316,9 +323,23 @@ export class MarketState {
       const network = networkMap[chosen.chain_id];
       let saved = 0, errorText = null;
       try {
+        // Incremental import: fetch the seven-day window only for a new pool.
+        // Otherwise resume immediately after the newest stored candle.
+        const latestCandle = this.ctx.storage.sql.exec(
+          "SELECT MAX(candle_time) AS latest FROM ohlcv_candles WHERE network=? AND pool_address=? AND timeframe=?",
+          network, chosen.pair_address, "10m"
+        ).toArray()[0]?.latest;
+        const nowSeconds = Math.floor(Date.now() / 1000);
+        const initialStart = nowSeconds - 7 * 24 * 60 * 60;
+        const startSeconds = Number.isFinite(Number(latestCandle))
+          ? Math.max(initialStart, Number(latestCandle) + 10 * 60)
+          : initialStart;
+        const missingIntervals = Math.max(1, Math.ceil((nowSeconds - startSeconds) / (10 * 60)));
+        const requestLimit = Math.min(1000, missingIntervals + 2);
         const endpoint = "https://api.dexpaprika.com/networks/" +
           encodeURIComponent(network) + "/pools/" + encodeURIComponent(chosen.pair_address) +
-          "/ohlcv?start=-7d&interval=10m&limit=150";
+          "/ohlcv?start=" + encodeURIComponent(String(startSeconds)) +
+          "&interval=10m&limit=" + requestLimit;
         const response = await fetch(endpoint, {
           headers: { "accept":"application/json", "Authorization":apiKey }
         });
@@ -347,7 +368,6 @@ export class MarketState {
             : "aucune bougie retournée";
           throw new Error("OHLCV indisponible pour ce pool : " + detail);
         }
-        const nowSeconds = Math.floor(Date.now() / 1000);
         for (const row of candles) {
           const rawTime = row.time_open ?? row.timestamp ?? row.time;
           let time = Number(rawTime);
