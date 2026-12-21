@@ -33,12 +33,13 @@ export class PaperState {
   async fetch(request) {
     const url = new URL(request.url);
     const now = Date.now();
-    this.ctx.storage.sql.exec(
-      "INSERT OR IGNORE INTO paper_account (id,cash,enabled,created_at,updated_at) VALUES (1,?,?,?,?)",
-      INITIAL_CASH, 1, now, now
-    );
     if (url.pathname === "/status" && request.method === "GET") return this.status();
     if (url.pathname === "/start" && request.method === "POST") {
+      // The paper account is created only after an explicit user start action.
+      this.ctx.storage.sql.exec(
+        "INSERT OR IGNORE INTO paper_account (id,cash,enabled,created_at,updated_at) VALUES (1,?,?,?,?)",
+        INITIAL_CASH, 1, now, now
+      );
       this.ctx.storage.sql.exec("UPDATE paper_account SET enabled=1,updated_at=? WHERE id=1", now);
       return this.status();
     }
