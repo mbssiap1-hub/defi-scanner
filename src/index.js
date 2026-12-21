@@ -10,7 +10,7 @@ export default {
       return new Response(`<!doctype html><html lang="fr"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Test du moteur DeFi</title><body style="font:17px system-ui;background:#0b1220;color:#e8eef8;padding:24px"><h2>Test du moteur DeFi</h2><p>Ce test lance une collecte de prix publique, sans transaction ni portefeuille.</p><button id="run" style="padding:14px 20px;border:0;border-radius:10px;background:#50d2b0;font-weight:700">Tester la collecte maintenant</button><pre id="out" style="white-space:pre-wrap;margin-top:20px"></pre><script>document.getElementById('run').onclick=async()=>{const b=document.getElementById('run'),o=document.getElementById('out');b.disabled=true;o.textContent='Collecte en cours…';try{const r=await fetch('/api/collect',{method:'POST'});const d=await r.json();o.textContent=JSON.stringify(d,null,2);if(r.status===429)o.textContent+='\\nAttends le délai indiqué puis réessaie.';}catch(e){o.textContent='Erreur : '+e.message;}b.disabled=false;};</script></body></html>`, {headers:{"content-type":"text/html; charset=utf-8","cache-control":"no-store"}});
     }
     if (url.pathname === "/api/health") {
-      return json({ ok: true, service: "defi-scanner-cloud", mode: "simulation-only", schedule: "15 minutes", storage_policy: "reduced-write-frequency; 7-day retention" });
+      return json({ ok: true, service: "defi-scanner-cloud", mode: "simulation-only", schedule: "every 15 minutes", paper_simulation_default: "disabled", storage_policy: "7-day retention" });
     }
     const id = env.MARKET_STATE.idFromName("global");
     const state = env.MARKET_STATE.get(id);
@@ -378,8 +378,12 @@ export class MarketState {
       } catch (error) {
         errorText = String(error?.message || error);
       }
-      this.ctx.storage.sql.exec("INSERT INTO ohlcv_runs VALUES (?,?,?,?,?,?,?)",
-        now, request.headers.get("x-collection-source") || "manual", network, chosen.pair_address, chosen.symbol, saved, errorText);
+      // Keep successful collection history sparse. Failures are retained for diagnosis,
+      // while successful runs are recorded only when new candles were inserted.
+      if (errorText || saved > 0) {
+        this.ctx.storage.sql.exec("INSERT INTO ohlcv_runs VALUES (?,?,?,?,?,?,?)",
+          now, request.headers.get("x-collection-source") || "manual", network, chosen.pair_address, chosen.symbol, saved, errorText);
+      }
       this.ctx.storage.sql.exec("DELETE FROM ohlcv_runs WHERE attempted_at < ?", now - 7*24*60*60*1000);
       return json({
         ok:!errorText, provider:"DexPaprika", timeframe:"10m",
