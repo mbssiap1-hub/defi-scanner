@@ -367,7 +367,7 @@ export class MarketState {
           }
           if (!Number.isFinite(closeTime) || closeTime > nowSeconds) continue;
           this.ctx.storage.sql.exec(
-            "INSERT OR REPLACE INTO ohlcv_candles (network,pool_address,symbol,timeframe,candle_time,open,high,low,close,volume) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            "INSERT OR IGNORE INTO ohlcv_candles (network,pool_address,symbol,timeframe,candle_time,open,high,low,close,volume) VALUES (?,?,?,?,?,?,?,?,?,?)",
             network, chosen.pair_address, chosen.symbol, "10m", time, open, high, low, close, volume
           );
           saved++;
