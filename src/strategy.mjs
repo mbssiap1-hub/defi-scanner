@@ -142,29 +142,32 @@ export function aggregateCandles(candles, sourceSeconds = 600, targetSeconds = 1
     throw new Error("Invalid candle aggregation parameters");
   }
   const ratio = targetSeconds / sourceSeconds;
-  const ordered = [...candles].sort((a, b) => Number(a.time) - Number(b.time));
-  const groups = new Map();
-  for (const candle of ordered) {
+  const byTime = new Map();
+  for (const candle of candles) {
     const time = Number(candle.time);
     if (!Number.isFinite(time) || time % sourceSeconds !== 0) continue;
-    const bucket = Math.floor(time / targetSeconds) * targetSeconds;
-    if (!groups.has(bucket)) groups.set(bucket, []);
-    groups.get(bucket).push(candle);
+    if (!byTime.has(time)) byTime.set(time, candle);
   }
+  const ordered = [...byTime.entries()].sort((a,b)=>a[0]-b[0]);
   const result = [];
-  for (const [bucket, group] of [...groups.entries()].sort((a, b) => a[0] - b[0])) {
-    if (group.length !== ratio) continue;
-    const byTime = [...group].sort((a, b) => Number(a.time) - Number(b.time));
-    if (byTime.some((c, i) => Number(c.time) !== bucket + i * sourceSeconds)) continue;
-    const first = byTime[0], last = byTime[byTime.length - 1];
-    result.push({
-      time: bucket,
-      open: Number(first.open),
-      high: Math.max(...byTime.map(c => Number(c.high))),
-      low: Math.min(...byTime.map(c => Number(c.low))),
-      close: Number(last.close),
-      volume: byTime.reduce((sum, c) => sum + Number(c.volume), 0)
-    });
+  let group = [];
+  for (const [time, candle] of ordered) {
+    if (group.length && time !== Number(group[group.length-1].time) + sourceSeconds) {
+      group = [];
+    }
+    group.push({ ...candle, time });
+    if (group.length === ratio) {
+      const first = group[0], last = group[group.length-1];
+      result.push({
+        time: Number(first.time),
+        open: Number(first.open),
+        high: Math.max(...group.map(x=>Number(x.high))),
+        low: Math.min(...group.map(x=>Number(x.low))),
+        close: Number(last.close),
+        volume: group.reduce((sum,x)=>sum+Number(x.volume),0)
+      });
+      group = [];
+    }
   }
   return result;
 }
@@ -172,35 +175,37 @@ export function aggregateCandles(candles, sourceSeconds = 600, targetSeconds = 1
 export function diagnoseAggregation(candles, sourceSeconds = 600, targetSeconds = 1800) {
   if (!Array.isArray(candles) || sourceSeconds <= 0 || targetSeconds <= sourceSeconds ||
       targetSeconds % sourceSeconds !== 0) throw new Error("Invalid aggregation diagnostic parameters");
-  const times = candles.map(c => Number(c.time)).filter(Number.isFinite).sort((a,b)=>a-b);
+  const times = candles.map(c=>Number(c.time)).filter(Number.isFinite).sort((a,b)=>a-b);
   const unique = [...new Set(times)];
-  const buckets = new Map();
-  for (const time of unique) {
-    if (time % sourceSeconds !== 0) continue;
-    const bucket = Math.floor(time / targetSeconds) * targetSeconds;
-    buckets.set(bucket, (buckets.get(bucket) || 0) + 1);
+  const aligned = unique.filter(t=>t%sourceSeconds===0);
+  const ratio = targetSeconds/sourceSeconds;
+  let complete = 0, incomplete = 0, run = 0, gaps = 0;
+  let previous = null;
+  for (const time of aligned) {
+    if (previous !== null && time-previous !== sourceSeconds) {
+      gaps++;
+      if (run) incomplete++;
+      run = 0;
+    }
+    run++;
+    if (run===ratio) { complete++; run=0; }
+    previous=time;
   }
-  const ratio = targetSeconds / sourceSeconds;
-  let complete = 0, incomplete = 0;
-  for (const count of buckets.values()) {
-    if (count === ratio) complete++;
-    else incomplete++;
-  }
-  let gaps = 0;
-  for (let i=1;i<unique.length;i++) if (unique[i]-unique[i-1] > sourceSeconds) gaps++;
+  if (run) incomplete++;
   return {
-    input_candles: candles.length,
-    valid_timestamps: times.length,
-    unique_timestamps: unique.length,
-    duplicate_timestamps: times.length-unique.length,
-    source_aligned_timestamps: unique.filter(t=>t%sourceSeconds===0).length,
-    non_aligned_timestamps: unique.filter(t=>t%sourceSeconds!==0).length,
-    complete_target_buckets: complete,
-    incomplete_target_buckets: incomplete,
-    gaps_over_source_interval: gaps,
-    first_candle_time: unique[0] ?? null,
-    last_candle_time: unique[unique.length-1] ?? null,
-    first_candle_offset_in_30m: unique.length ? unique[0]%targetSeconds : null
+    input_candles:candles.length,
+    valid_timestamps:times.length,
+    unique_timestamps:unique.length,
+    duplicate_timestamps:times.length-unique.length,
+    source_aligned_timestamps:aligned.length,
+    non_aligned_timestamps:unique.length-aligned.length,
+    complete_target_buckets:complete,
+    incomplete_target_buckets:incomplete,
+    gaps_over_source_interval:gaps,
+    first_candle_time:unique[0]??null,
+    last_candle_time:unique[unique.length-1]??null,
+    first_candle_offset_in_30m:unique.length?unique[0]%targetSeconds:null,
+    aggregation_method:"three consecutive 10m candles; groups restart after gaps; no wall-clock boundary required"
   };
 }
 
