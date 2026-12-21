@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { ema, rsi, bollinger, atr, donchian, calculateIndicators, aggregateCandles, backtestHybrid } from "../src/strategy.mjs";
+import { ema, rsi, bollinger, atr, donchian, calculateIndicators, aggregateCandles, diagnoseAggregation, backtestHybrid } from "../src/strategy.mjs";
 
 const candles = (closes, volume = 100) => closes.map((close, i) => ({
   open: close, high: close + 1, low: close - 1, close, volume,
@@ -80,4 +80,18 @@ test("backtest returns a stable zero-trade report when history is insufficient",
 
 test("backtest rejects invalid cost assumptions", () => {
   assert.throws(() => backtestHybrid([], { variableRatePerSide: -0.1 }), /Invalid backtest options/);
+});
+
+
+test("aggregation diagnostics identify aligned, incomplete and duplicate candles", () => {
+  const input = [
+    { time: 0 }, { time: 600 }, { time: 600 },
+    { time: 1200 }, { time: 2400 }, { time: 3000 }
+  ];
+  const result = diagnoseAggregation(input);
+  assert.equal(result.duplicate_timestamps, 1);
+  assert.equal(result.source_aligned_timestamps, 5);
+  assert.equal(result.complete_target_buckets, 1);
+  assert.equal(result.incomplete_target_buckets, 1);
+  assert.equal(result.gaps_over_source_interval, 1);
 });
