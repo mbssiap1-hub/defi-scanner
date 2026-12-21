@@ -334,17 +334,38 @@ export class MarketState {
         const payload = await response.json();
         const candles = Array.isArray(payload) ? payload :
           (Array.isArray(payload?.data) ? payload.data :
-          (Array.isArray(payload?.ohlcv) ? payload.ohlcv : []));
-        if (!candles.length) throw new Error("Réponse OHLCV vide ou format inattendu");
+          (Array.isArray(payload?.ohlcv) ? payload.ohlcv :
+          (Array.isArray(payload?.data?.ohlcv) ? payload.data.ohlcv : [])));
+        if (!candles.length) {
+          const detail = payload && typeof payload === "object"
+            ? String(payload.message || payload.error || payload.detail || "aucune bougie retournée").slice(0, 180)
+            : "aucune bougie retournée";
+          throw new Error("OHLCV indisponible pour ce pool : " + detail);
+        }
         const nowSeconds = Math.floor(Date.now() / 1000);
         for (const row of candles) {
-          const time = Math.floor(Date.parse(row.time_open || row.time || "") / 1000);
+          const rawTime = row.time_open ?? row.timestamp ?? row.time;
+          let time = Number(rawTime);
+          if (typeof rawTime === "string" && !/^\\d+(\\.\\d+)?$/.test(rawTime)) {
+            time = Date.parse(rawTime) / 1000;
+          } else if (Number.isFinite(time) && time > 1e12) {
+            time /= 1000;
+          }
+          time = Math.floor(time);
           const open = Number(row.open), high = Number(row.high), low = Number(row.low);
           const close = Number(row.close), volume = Number(row.volume);
           if (!Number.isFinite(time) || ![open,high,low,close,volume].every(Number.isFinite) ||
               high < low || high < Math.max(open,close) || low > Math.min(open,close) || volume < 0) continue;
-          // Only persist fully closed 10-minute candles.
-          if (time + 10 * 60 > nowSeconds) continue;
+          // Prefer the provider's close timestamp when available, otherwise use
+          // the 10-minute interval. Persist only candles that are fully closed.
+          const rawClose = row.time_close;
+          let closeTime = rawClose == null ? time + 10 * 60 : Number(rawClose);
+          if (typeof rawClose === "string" && !/^\\d+(\\.\\d+)?$/.test(rawClose)) {
+            closeTime = Date.parse(rawClose) / 1000;
+          } else if (Number.isFinite(closeTime) && closeTime > 1e12) {
+            closeTime /= 1000;
+          }
+          if (!Number.isFinite(closeTime) || closeTime > nowSeconds) continue;
           this.ctx.storage.sql.exec(
             "INSERT OR REPLACE INTO ohlcv_candles (network,pool_address,symbol,timeframe,candle_time,open,high,low,close,volume) VALUES (?,?,?,?,?,?,?,?,?,?)",
             network, chosen.pair_address, chosen.symbol, "10m", time, open, high, low, close, volume
