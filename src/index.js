@@ -379,7 +379,11 @@ export class MarketState {
         }
         await this.ctx.storage.put("dexpaprika_429_count", 0);
         await this.ctx.storage.put("dexpaprika_cooldown_until", 0);
-        this.ctx.storage.sql.exec("DELETE FROM ohlcv_candles WHERE candle_time < ?", nowSeconds - 7*24*60*60);
+        const lastCleanup = Number((await this.ctx.storage.get("ohlcv_retention_cleanup_at")) || 0);
+        if (Date.now() - lastCleanup >= 24 * 60 * 60 * 1000) {
+          this.ctx.storage.sql.exec("DELETE FROM ohlcv_candles WHERE candle_time < ?", nowSeconds - 7*24*60*60);
+          await this.ctx.storage.put("ohlcv_retention_cleanup_at", Date.now());
+        }
       } catch (error) {
         errorText = String(error?.message || error);
       }
@@ -389,7 +393,11 @@ export class MarketState {
         this.ctx.storage.sql.exec("INSERT INTO ohlcv_runs VALUES (?,?,?,?,?,?,?)",
           now, request.headers.get("x-collection-source") || "manual", network, chosen.pair_address, chosen.symbol, saved, errorText);
       }
-      this.ctx.storage.sql.exec("DELETE FROM ohlcv_runs WHERE attempted_at < ?", now - 7*24*60*60*1000);
+      const lastRunCleanup = Number((await this.ctx.storage.get("ohlcv_runs_cleanup_at")) || 0);
+      if (now - lastRunCleanup >= 24 * 60 * 60 * 1000) {
+        this.ctx.storage.sql.exec("DELETE FROM ohlcv_runs WHERE attempted_at < ?", now - 7*24*60*60*1000);
+        await this.ctx.storage.put("ohlcv_runs_cleanup_at", now);
+      }
       return json({
         ok:!errorText, provider:"DexPaprika", timeframe:"10m",
         candles_saved:saved, symbol:chosen.symbol, network, error:errorText
@@ -397,12 +405,11 @@ export class MarketState {
     }
     if (url.pathname === "/collect" && request.method === "POST") {
       const now = Date.now();
-      const lastRun = this.ctx.storage.sql.exec(
-        "SELECT attempted_at FROM collection_runs ORDER BY attempted_at DESC LIMIT 1"
-      ).toArray()[0];
-      if (lastRun && now - lastRun.attempted_at < 15 * 60 * 1000) {
-        return json({ ok: false, throttled: true, retry_after_seconds: Math.ceil((15 * 60 * 1000 - (now - lastRun.attempted_at)) / 1000), note: "Collecte manuelle limitée à une fois toutes les 15 minutes pour protéger le quota gratuit." }, 429);
+      const lastAttempt = Number((await this.ctx.storage.get("market_last_collect_attempt")) || 0);
+      if (lastAttempt && now - lastAttempt < 15 * 60 * 1000) {
+        return json({ ok: false, throttled: true, retry_after_seconds: Math.ceil((15 * 60 * 1000 - (now - lastAttempt)) / 1000), note: "Collecte manuelle limitée à une fois toutes les 15 minutes pour protéger le quota gratuit." }, 429);
       }
+      await this.ctx.storage.put("market_last_collect_attempt", now);
       const source = request.headers.get("x-collection-source") || "manual";
       let saved = 0;
       const errors = [];
