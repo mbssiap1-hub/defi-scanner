@@ -20,5 +20,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: Check Worker module syntax
+        run: |
+          node --input-type=module --check < src/index.js
+          node --input-type=module --check < src/paper-state.js
       - name: Run strategy unit tests
         run: node --test tests/*.test.mjs
