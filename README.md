@@ -31,3 +31,12 @@ L'endpoint `/api/analysis` est destiné à une future intégration d'analyse en 
 ## Limites de validation
 
 La stratégie `src/strategy.mjs` contient des indicateurs et une fonction de backtest, mais elle n'est pas encore reliée au scanner affiché dans `index.html`. Les garde-fous ci-dessus ne remplacent pas un backtest complet avec historiques OHLCV fiables, frais réellement configurés par réseau, slippage et tests hors échantillon. Aucune utilisation avec des fonds réels n'est prévue à ce stade.
+
+
+## Données historiques OHLCV
+
+Le module `src/geckoterminal.mjs` ajoute un adaptateur en lecture seule vers l'API publique GeckoTerminal v2. Il récupère les bougies 5 minutes d'un pool DEX, écarte la bougie 5 minutes encore ouverte, puis agrège les données en bougies 10 minutes pour le moteur `src/strategy.mjs`. Les réseaux actuellement mappés sont Ethereum, Solana, Base, Arbitrum, Optimism, Polygon, BNB Chain et Avalanche.
+
+L'API publique GeckoTerminal est en bêta, ses limites d'appels peuvent varier et la documentation indique un plafond d'environ 10 appels par minute selon la charge. L'adaptateur doit donc être appelé à la demande, avec cache et limitation de fréquence, et non une fois par token à chaque rafraîchissement du scanner. Voir https://api.geckoterminal.com/docs/index.html.
+
+Le backtest hybride demande au moins 150 bougies 10 minutes pour disposer de l'historique nécessaire aux indicateurs 30 minutes. Les résultats restent une simulation : les frais, le slippage et le gaz doivent être configurés selon le réseau et le pool. L'adaptateur OHLCV n'est pas encore branché à l'interface de trading et ne déclenche aucun ordre.
