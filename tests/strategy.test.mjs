@@ -66,9 +66,7 @@ test("30m aggregation excludes incomplete or non-contiguous groups", () => {
     { time: 600, open: 11, high: 13, low: 10, close: 12, volume: 3 },
     { time: 1800, open: 12, high: 14, low: 11, close: 13, volume: 4 }
   ];
-  assert.deepEqual(aggregateCandles(input), [{
-    time: 1800, open: 11, high: 15, low: 10, close: 14, volume: 3
-  }]);
+  assert.deepEqual(aggregateCandles(input), []);
 });
 
 
