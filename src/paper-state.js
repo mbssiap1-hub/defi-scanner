@@ -31,6 +31,13 @@ export class PaperState {
   }
 
   async fetch(request) {
+    // One-time safety migration: stop any previously enabled paper account
+    // without deleting cash, positions, trades, or cooldown history.
+    const safetyMigration = await this.ctx.storage.get("paper_default_off_v1");
+    if (!safetyMigration) {
+      this.ctx.storage.sql.exec("UPDATE paper_account SET enabled=0 WHERE id=1");
+      await this.ctx.storage.put("paper_default_off_v1", true);
+    }
     const url = new URL(request.url);
     const now = Date.now();
     if (url.pathname === "/status" && request.method === "GET") return this.status();
