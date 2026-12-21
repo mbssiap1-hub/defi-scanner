@@ -10,7 +10,7 @@ export default {
       return new Response(`<!doctype html><html lang="fr"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Test du moteur DeFi</title><body style="font:17px system-ui;background:#0b1220;color:#e8eef8;padding:24px"><h2>Test du moteur DeFi</h2><p>Ce test lance une collecte de prix publique, sans transaction ni portefeuille.</p><button id="run" style="padding:14px 20px;border:0;border-radius:10px;background:#50d2b0;font-weight:700">Tester la collecte maintenant</button><pre id="out" style="white-space:pre-wrap;margin-top:20px"></pre><script>document.getElementById('run').onclick=async()=>{const b=document.getElementById('run'),o=document.getElementById('out');b.disabled=true;o.textContent='Collecte en cours…';try{const r=await fetch('/api/collect',{method:'POST'});const d=await r.json();o.textContent=JSON.stringify(d,null,2);if(r.status===429)o.textContent+='\\nAttends le délai indiqué puis réessaie.';}catch(e){o.textContent='Erreur : '+e.message;}b.disabled=false;};</script></body></html>`, {headers:{"content-type":"text/html; charset=utf-8","cache-control":"no-store"}});
     }
     if (url.pathname === "/api/health") {
-      return json({ ok: true, service: "defi-scanner-cloud", mode: "simulation-only", schedule: "1 minute" });
+      return json({ ok: true, service: "defi-scanner-cloud", mode: "simulation-only", schedule: "15 minutes", storage_policy: "reduced-write-frequency; 7-day retention" });
     }
     const id = env.MARKET_STATE.idFromName("global");
     const state = env.MARKET_STATE.get(id);
@@ -21,7 +21,7 @@ export default {
       return state.fetch("https://state/analysis");
     }
     if (url.pathname === "/api/backtest" && request.method === "GET") {
-      return state.fetch("https://state/backtest" + url.search);
+      try { return await state.fetch("https://state/backtest" + url.search); } catch (error) { return json({ ok:false, error:"Backtest temporarily unavailable", detail:String(error?.message || error), mode:"historical-backtest-only", live_trading:false }, 503); }
     }
     if (url.pathname === "/api/strategy-data" && request.method === "GET") {
       return state.fetch("https://state/strategy-data");
@@ -380,6 +380,7 @@ export class MarketState {
       }
       this.ctx.storage.sql.exec("INSERT INTO ohlcv_runs VALUES (?,?,?,?,?,?,?)",
         now, request.headers.get("x-collection-source") || "manual", network, chosen.pair_address, chosen.symbol, saved, errorText);
+      this.ctx.storage.sql.exec("DELETE FROM ohlcv_runs WHERE attempted_at < ?", now - 7*24*60*60*1000);
       return json({
         ok:!errorText, provider:"DexPaprika", timeframe:"10m",
         candles_saved:saved, symbol:chosen.symbol, network, error:errorText
@@ -397,7 +398,7 @@ export class MarketState {
       let saved = 0;
       const errors = [];
       // Rotate through the 20 symbols: only 5 requests per scheduled run.
-      // This reduces bursts against DexScreener and refreshes each symbol about every 4 minutes.
+      // With the 15-minute cron, each symbol is refreshed about once per hour.
       const cursor = Number((await this.ctx.storage.get("symbol_cursor")) || 0) % SYMBOLS.length;
       const selected = Array.from({length: Math.min(5, SYMBOLS.length)}, (_, i) =>
         SYMBOLS[(cursor + i) % SYMBOLS.length]
