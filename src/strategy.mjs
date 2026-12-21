@@ -169,6 +169,41 @@ export function aggregateCandles(candles, sourceSeconds = 600, targetSeconds = 1
   return result;
 }
 
+export function diagnoseAggregation(candles, sourceSeconds = 600, targetSeconds = 1800) {
+  if (!Array.isArray(candles) || sourceSeconds <= 0 || targetSeconds <= sourceSeconds ||
+      targetSeconds % sourceSeconds !== 0) throw new Error("Invalid aggregation diagnostic parameters");
+  const times = candles.map(c => Number(c.time)).filter(Number.isFinite).sort((a,b)=>a-b);
+  const unique = [...new Set(times)];
+  const buckets = new Map();
+  for (const time of unique) {
+    if (time % sourceSeconds !== 0) continue;
+    const bucket = Math.floor(time / targetSeconds) * targetSeconds;
+    buckets.set(bucket, (buckets.get(bucket) || 0) + 1);
+  }
+  const ratio = targetSeconds / sourceSeconds;
+  let complete = 0, incomplete = 0;
+  for (const count of buckets.values()) {
+    if (count === ratio) complete++;
+    else incomplete++;
+  }
+  let gaps = 0;
+  for (let i=1;i<unique.length;i++) if (unique[i]-unique[i-1] > sourceSeconds) gaps++;
+  return {
+    input_candles: candles.length,
+    valid_timestamps: times.length,
+    unique_timestamps: unique.length,
+    duplicate_timestamps: times.length-unique.length,
+    source_aligned_timestamps: unique.filter(t=>t%sourceSeconds===0).length,
+    non_aligned_timestamps: unique.filter(t=>t%sourceSeconds!==0).length,
+    complete_target_buckets: complete,
+    incomplete_target_buckets: incomplete,
+    gaps_over_source_interval: gaps,
+    first_candle_time: unique[0] ?? null,
+    last_candle_time: unique[unique.length-1] ?? null,
+    first_candle_offset_in_30m: unique.length ? unique[0]%targetSeconds : null
+  };
+}
+
 export function evaluateHybridSignal(candles10m, candles30m, config = STRATEGY_CONFIG) {
   const five = calculateIndicators(candles10m, config);
   const closes15 = candles30m.map(c => Number(c.close));
