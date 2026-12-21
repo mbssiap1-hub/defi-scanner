@@ -1,0 +1,29 @@
+name: Web app syntax check
+
+on:
+  push:
+    paths:
+      - "index.html"
+      - ".github/workflows/web-syntax.yml"
+  pull_request:
+    paths:
+      - "index.html"
+      - ".github/workflows/web-syntax.yml"
+
+jobs:
+  syntax:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Extract and check inline JavaScript
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          html = Path("index.html").read_text()
+          script = html.split("<script>", 1)[1].split("</script>", 1)[0]
+          Path("/tmp/defi-scanner.js").write_text(script)
+          PY
+          node --check /tmp/defi-scanner.js
