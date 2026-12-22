@@ -25,12 +25,9 @@ export default {
       const market = env.MARKET_STATE.get(id);
       const priceResponse = await market.fetch("https://state/collect", {method:"POST",headers:{"x-collection-source":"paper-refresh"}});
       const priceData = await priceResponse.json();
-      let ohlcvData = null;
-      if (priceResponse.ok && priceData.ok) {
-        const candleResponse = await market.fetch("https://state/collect-ohlcv", {method:"POST",headers:{"x-collection-source":"paper-refresh"}});
-        ohlcvData = await candleResponse.json();
-      }
-      return json({ok:true,prices:priceData,ohlcv:ohlcvData,note:"Actualisation limitée par les protections anti-quota des collecteurs."});
+      const candleResponse = await market.fetch("https://state/collect-ohlcv", {method:"POST",headers:{"x-collection-source":"paper-refresh"}});
+      const ohlcvData = await candleResponse.json();
+      return json({ok:true,prices:{http_status:priceResponse.status,...priceData},ohlcv:{http_status:candleResponse.status,...ohlcvData},note:"Les deux collecteurs sont appelés indépendamment. Les limites de fréquence et de quota restent appliquées."});
     }
     if (url.pathname.startsWith("/api/paper/")) {
       const action = url.pathname.slice("/api/paper".length);
