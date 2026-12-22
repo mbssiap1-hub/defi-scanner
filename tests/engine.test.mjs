@@ -44,10 +44,11 @@ test("lower-band contact buys once, with coherent cash, and never twice on one s
 });
 test("a signal is refused once the price is already above the exit target", async t => {
   const candles = series(T0 - 300, 24 * 25);
-  Object.assign(candles.at(-1), { high: 1.03, close: 1.03 }); // dip, then full rebound
-  const { call } = await setup(t, [pool(candles, T0)]);
+  Object.assign(candles.at(-1), { high: 0.991, close: 0.99 }); // dip, then rebound
+  const { call } = await setup(t, [pool(candles, T0, 1.015)]);
   await call("start");
   const r = await call("tick");
+  assert.ok(r.diagnostics.signals_detected >= 1);
   assert.ok(r.diagnostics.signals_detected >= 1);
   assert.equal(r.opened, 0);
   assert.ok(r.diagnostics.decisions.some(d => /Rebond déjà passé/.test(d.reason)));
