@@ -181,7 +181,8 @@ export class MarketState {
           }
         }
       }
-      return json({ok:true,mode:"historical-backtest-only",source:"DexPaprika stored 10m OHLCV aggregated locally",symbols:["DOGE","PEPE"],timeframes:intervals.map(x=>x.label),timeframe_status:{supported_from_existing_10m:["10m","20m","30m","1h","2h","4h"],unavailable_without_new_source:["5m","15m"]},live_trading:false,simulation_orders:false,results});
+      const symbolCoverage = Object.fromEntries(SYMBOLS.map(symbol=>[symbol,pools.filter(pool=>pool.symbol===symbol).length]));
+      return json({ok:true,mode:"historical-backtest-only",source:"DexPaprika stored 10m OHLCV aggregated locally",symbols:["DOGE","PEPE"],symbol_coverage:symbolCoverage,timeframes:intervals.map(x=>x.label),timeframe_status:{supported_from_existing_10m:["10m","20m","30m","1h","2h","4h"],unavailable_without_new_source:["5m","15m"]},live_trading:false,simulation_orders:false,results});
     }
     if (url.pathname === "/backtest" && request.method === "GET") {
       const requestedSymbol = (url.searchParams.get("symbol") || "").toUpperCase();
