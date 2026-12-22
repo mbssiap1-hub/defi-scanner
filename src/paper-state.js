@@ -64,15 +64,19 @@ export class PaperState {
     const account=this.ctx.storage.sql.exec("SELECT * FROM paper_account_v2 WHERE id=1").toArray()[0];
     if(!account?.enabled) return this.status({tick:"disabled"});
     const market=this.env.MARKET_STATE.get(this.env.MARKET_STATE.idFromName("global"));
-    const analysisResponse=await market.fetch("https://state/analysis");
-    const analysis=await analysisResponse.json();
-    const prices=new Map((analysis.assets||[]).filter(x=>String(x.chain_id).toLowerCase()==="ethereum")
+    const marketResponse=await market.fetch("https://state/paper-data");
+    if(!marketResponse.ok) throw new Error("Market data HTTP "+marketResponse.status);
+    const marketData=await marketResponse.json();
+    const prices=new Map((marketData.assets||[]).filter(x=>String(x.chain_id).toLowerCase()==="ethereum")
       .map(x=>[String(x.pair_address).toLowerCase(),x]));
+    const candleSets=new Map((marketData.pools||[]).map(pool=>[
+      String(pool.network)+":"+String(pool.pool_address),
+      (pool.candles||[]).map(r=>({time:Number(r.candle_time),open:Number(r.open),high:Number(r.high),low:Number(r.low),close:Number(r.close),volume:Number(r.volume)}))
+    ]));
     const positions=this.ctx.storage.sql.exec("SELECT * FROM paper_positions_v2").toArray();
     let closed=0,opened=0,skipped=0;
     for(const pos of positions) {
-      const row=this.ctx.storage.sql.exec("SELECT candle_time,open,high,low,close,volume FROM ohlcv_candles WHERE network=? AND pool_address=? AND timeframe='10m' ORDER BY candle_time ASC",pos.network,pos.pool_address).toArray();
-      const base=row.map(r=>({time:Number(r.candle_time),open:Number(r.open),high:Number(r.high),low:Number(r.low),close:Number(r.close),volume:Number(r.volume)}));
+      const base=candleSets.get(String(pos.network)+":"+String(pos.pool_address))||[];
       const tf=TIMEFRAMES.find(x=>x.label===pos.timeframe);
       if(!tf) continue;
       const candles=tf.seconds===600?base:aggregateCandles(base,600,tf.seconds);
@@ -94,12 +98,11 @@ export class PaperState {
     }
     const current=this.ctx.storage.sql.exec("SELECT * FROM paper_positions_v2").toArray();
     const known=new Set(current.map(p=>p.network+":"+p.pool_address+":"+p.timeframe));
-    const pools=this.ctx.storage.sql.exec("SELECT network,pool_address,symbol,MAX(candle_time) latest FROM ohlcv_candles WHERE timeframe='10m' AND network='ethereum' AND symbol IN ('DOGE','PEPE') GROUP BY network,pool_address,symbol").toArray();
+    const pools=marketData.pools||[];
     for(const pool of pools) {
       const price=prices.get(String(pool.pool_address).toLowerCase());
       if(!price||!Number(price.price_usd)||now-Number(price.last_seen||0)>20*60*1000) {skipped++;continue;}
-      const rows=this.ctx.storage.sql.exec("SELECT candle_time,open,high,low,close,volume FROM ohlcv_candles WHERE network=? AND pool_address=? AND timeframe='10m' ORDER BY candle_time ASC",pool.network,pool.pool_address).toArray();
-      const base=rows.map(r=>({time:Number(r.candle_time),open:Number(r.open),high:Number(r.high),low:Number(r.low),close:Number(r.close),volume:Number(r.volume)}));
+      const base=(pool.candles||[]).map(r=>({time:Number(r.candle_time),open:Number(r.open),high:Number(r.high),low:Number(r.low),close:Number(r.close),volume:Number(r.volume)}));
       for(const tf of TIMEFRAMES) {
         const candles=aggregateCandles(base,600,tf.seconds);
         if(candles.length<21) continue;
