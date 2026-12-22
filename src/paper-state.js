@@ -1,154 +1,191 @@
 // Ethereum-only Bollinger 55% cloud paper trading. No wallet, signer or live orders.
-import { aggregateCandles } from "./strategy.mjs";
-import { bollingerBands, bollinger55ExitPrice } from "./bollinger55.mjs";
+import { TIMEFRAMES, PRICE_MAX_AGE_MS, SOURCE_SECONDS, aggregateAligned, checkWindow } from "./market-data.mjs";
+import { bollingerBands, bollinger55Signal, bollinger55ExitPrice, breakEvenPrice, findBollinger55Exit, netResult } from "./bollinger55.mjs";
 
 const INITIAL_CASH = 200;
 const STAKE = 25;
+const MAX_POSITIONS = 4;
 const FEE_RATE = 0.008;
-const ETHEREUM_NETWORK = "ethereum";
-const TIMEFRAMES = [{label:"30m",seconds:1800},{label:"1h",seconds:3600},{label:"2h",seconds:7200},{label:"4h",seconds:14400}];
+const GAS_PER_SIDE = 3;
+const MAX_PRICE_GAP = 0.10; // price vs last recent candle, guards against mismatched sources
 
 export class PaperState {
   constructor(ctx, env) {
-    this.ctx=ctx; this.env=env;
-    this.ready=ctx.blockConcurrencyWhile(async()=>{
-      if(await ctx.storage.get("paper_bollinger_v1")) return;
-      ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS paper_account_v2 (
+    this.ctx = ctx;
+    this.env = env;
+    this.sql = ctx.storage.sql;
+    ctx.blockConcurrencyWhile(async () => {
+      if (await ctx.storage.get("paper_bollinger_v1")) return;
+      this.sql.exec(`CREATE TABLE IF NOT EXISTS paper_account_v2 (
         id INTEGER PRIMARY KEY CHECK(id=1), cash REAL NOT NULL, enabled INTEGER NOT NULL,
         created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
       )`);
-      ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS paper_positions_v2 (
+      this.sql.exec(`CREATE TABLE IF NOT EXISTS paper_positions_v2 (
         id TEXT PRIMARY KEY, symbol TEXT NOT NULL, network TEXT NOT NULL, pool_address TEXT NOT NULL,
         timeframe TEXT NOT NULL, stake REAL NOT NULL, entry_price REAL NOT NULL,
         entry_fee REAL NOT NULL, opened_at INTEGER NOT NULL, entry_candle_time INTEGER NOT NULL
       )`);
-      ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS paper_trades_v2 (
+      this.sql.exec(`CREATE TABLE IF NOT EXISTS paper_trades_v2 (
         id TEXT PRIMARY KEY, symbol TEXT NOT NULL, network TEXT NOT NULL, pool_address TEXT NOT NULL,
         timeframe TEXT NOT NULL, stake REAL NOT NULL, entry_price REAL NOT NULL, exit_price REAL NOT NULL,
         entry_fee REAL NOT NULL, exit_fee REAL NOT NULL, pnl REAL NOT NULL, reason TEXT NOT NULL,
         opened_at INTEGER NOT NULL, closed_at INTEGER NOT NULL
       )`);
-      await ctx.storage.put("paper_bollinger_v1",true);
+      await ctx.storage.put("paper_bollinger_v1", true);
     });
   }
+
   async fetch(request) {
-    await this.ready;
-    const url=new URL(request.url), now=Date.now();
-    if(url.pathname==="/status"&&request.method==="GET") return this.status();
-    if(url.pathname==="/start"&&request.method==="POST") {
-      this.ctx.storage.sql.exec("INSERT OR IGNORE INTO paper_account_v2 VALUES (1,?,1,?,?)",INITIAL_CASH,now,now);
-      this.ctx.storage.sql.exec("UPDATE paper_account_v2 SET enabled=1,updated_at=? WHERE id=1",now);
-      return this.status({message:"Paper trading activé. Aucun ordre réel."});
+    const { pathname } = new URL(request.url), now = Date.now();
+    try {
+      if (pathname === "/status" && request.method === "GET") return await this.status();
+      if (request.method !== "POST") return json({ ok: false, error: "Méthode non autorisée" }, 405);
+      if (pathname === "/start") {
+        this.sql.exec("INSERT OR IGNORE INTO paper_account_v2 VALUES (1,?,1,?,?)", INITIAL_CASH, now, now);
+        this.sql.exec("UPDATE paper_account_v2 SET enabled=1,updated_at=? WHERE id=1", now);
+        return await this.status({ message: "Simulation virtuelle activée. Aucun ordre réel." });
+      }
+      if (pathname === "/stop") {
+        this.sql.exec("UPDATE paper_account_v2 SET enabled=0,updated_at=? WHERE id=1", now);
+        return await this.status({ message: "Simulation arrêtée. Les positions virtuelles sont conservées." });
+      }
+      if (pathname === "/tick") return await this.tick();
+      return json({ ok: false, error: "Not found" }, 404);
+    } catch (error) {
+      const text = String(error?.message || error);
+      console.error("PaperState", pathname, text);
+      return json({ ok: false, error: text.includes("Exceeded allowed rows written")
+        ? "Quota quotidien d'écritures Cloudflare atteint. Il est remis à zéro à 00:00 UTC." : text }, 503);
     }
-    if(url.pathname==="/stop"&&request.method==="POST") {
-      this.ctx.storage.sql.exec("UPDATE paper_account_v2 SET enabled=0,updated_at=? WHERE id=1",now);
-      return this.status({message:"Paper trading arrêté. Les positions virtuelles sont conservées."});
-    }
-    if(url.pathname==="/tick"&&request.method==="POST") return this.tick(now);
-    return json({ok:false,error:"Not found"},404);
   }
-  async status(extra={}) {
-    const account=this.ctx.storage.sql.exec("SELECT * FROM paper_account_v2 WHERE id=1").toArray()[0];
-    const positions=this.ctx.storage.sql.exec("SELECT * FROM paper_positions_v2 ORDER BY opened_at").toArray();
-    const trades=this.ctx.storage.sql.exec("SELECT * FROM paper_trades_v2 ORDER BY closed_at DESC LIMIT 100").toArray();
-    const realized=trades.reduce((s,t)=>s+Number(t.pnl),0);
-    const lastTick=await this.ctx.storage.get("paper_last_tick_diagnostics");
-    return json({ok:true,mode:"paper-trading",network:"ethereum-mainnet",live_trading:false,
-      enabled:Boolean(account?.enabled),initial_capital:INITIAL_CASH,cash:Number(account?.cash??INITIAL_CASH),
-      reserved_stake:positions.reduce((s,p)=>s+Number(p.stake),0),open_positions:positions,
-      closed_trades:trades,realized_pnl:Number(realized.toFixed(6)),
-      total_trades:trades.length,position_count:positions.length,updated_at:account?.updated_at??null,
-      diagnostics:lastTick||null,
-      strategy:"Bollinger 20 / 2σ, achat au contact de la bande basse, sortie à 55 % du couloir",
-      costs:"0,8 % par côté + estimation gaz Ethereum de 3 € par côté",...extra});
+
+  account() { return this.sql.exec("SELECT * FROM paper_account_v2 WHERE id=1").toArray()[0]; }
+  positions() { return this.sql.exec("SELECT * FROM paper_positions_v2 ORDER BY opened_at").toArray(); }
+
+  async status(extra = {}) {
+    const diagnostics = await this.ctx.storage.get("paper_last_tick_diagnostics") || null;
+    const account = this.account(), positions = this.positions();
+    const totals = this.sql.exec("SELECT COUNT(*) AS n, COALESCE(SUM(pnl),0) AS pnl FROM paper_trades_v2").toArray()[0];
+    return json({ ok: true, mode: "paper-trading", network: "ethereum-mainnet", live_trading: false,
+      enabled: Boolean(account?.enabled), initial_capital: INITIAL_CASH, cash: Number(account?.cash ?? INITIAL_CASH),
+      reserved_stake: positions.reduce((s, p) => s + p.stake, 0),
+      open_positions: positions.map(p => ({ ...p,
+        break_even_price: breakEvenPrice({ stake: p.stake, entryPrice: p.entry_price, entryFee: p.entry_fee, feeRate: FEE_RATE, gasPerSide: GAS_PER_SIDE }),
+        ...(diagnostics?.marks?.[p.id] || {}) })),
+      closed_trades: this.sql.exec("SELECT * FROM paper_trades_v2 ORDER BY closed_at DESC LIMIT 100").toArray(),
+      realized_pnl: Number(totals.pnl.toFixed(6)), total_trades: totals.n, position_count: positions.length,
+      updated_at: account?.updated_at ?? null, diagnostics,
+      strategy: "Bollinger 20 / 2σ, achat au contact de la bande basse, sortie à 55 % du couloir",
+      costs: "0,8 % par côté + estimation gaz Ethereum de 3 € par côté",
+      required_move_pct: Number(((breakEvenPrice({ stake: STAKE, entryPrice: 1, entryFee: STAKE * FEE_RATE + GAS_PER_SIDE, feeRate: FEE_RATE, gasPerSide: GAS_PER_SIDE }) - 1) * 100).toFixed(2)),
+      ...extra });
   }
-  async tick(now) {
-    const account=this.ctx.storage.sql.exec("SELECT * FROM paper_account_v2 WHERE id=1").toArray()[0];
-    if(!account?.enabled) return this.status({tick:"disabled"});
-    const market=this.env.MARKET_STATE.get(this.env.MARKET_STATE.idFromName("global"));
-    const marketResponse=await market.fetch("https://state/paper-data");
-    if(!marketResponse.ok) throw new Error("Market data HTTP "+marketResponse.status);
-    const marketData=await marketResponse.json();
-    const prices=new Map((marketData.assets||[]).filter(x=>String(x.chain_id).toLowerCase()==="ethereum")
-      .map(x=>[String(x.pair_address).toLowerCase(),x]));
-    const candleSets=new Map((marketData.pools||[]).map(pool=>[
-      String(pool.network)+":"+String(pool.pool_address),
-      (pool.candles||[]).map(r=>({time:Number(r.candle_time),open:Number(r.open),high:Number(r.high),low:Number(r.low),close:Number(r.close),volume:Number(r.volume)}))
-    ]));
-    const positions=this.ctx.storage.sql.exec("SELECT * FROM paper_positions_v2").toArray();
-    let closed=0,opened=0,skipped=0;
-    const diagnostics={pools_received:(marketData.pools||[]).length,prices_available:0,prices_missing:0,stale_prices:0,candles_available:0,timeframes_ready:0,signals_detected:0,signals_ambiguous:0,by_symbol:{DOGE:{pools:0,price_ok:0,price_missing:0,candles:0,timeframes_ready:0,signals:0},PEPE:{pools:0,price_ok:0,price_missing:0,candles:0,timeframes_ready:0,signals:0}},decisions:[]};
-    for(const pos of positions) {
-      const base=candleSets.get(String(pos.network)+":"+String(pos.pool_address))||[];
-      const tf=TIMEFRAMES.find(x=>x.label===pos.timeframe);
-      if(!tf) continue;
-      const candles=tf.seconds===600?base:aggregateCandles(base,600,tf.seconds);
-      const last=candles[candles.length-1];
-      if(!last||last.time<=Number(pos.entry_candle_time)) continue;
-      const bands=bollingerBands(candles,candles.length-1,20,2);
-      if(!bands) continue;
-      const target=bollinger55ExitPrice("LONG",bands.lower,bands.upper,0.55);
-      if(last.high<target) continue;
-      const gross=Number(pos.stake)*(target/Number(pos.entry_price)-1);
-      const entryFee=Number(pos.entry_fee),exitFee=Math.max(0,Number(pos.stake)+gross)*FEE_RATE+3;
-      const pnl=gross-entryFee-exitFee;
-      if(pnl<=0) continue;
-      this.ctx.storage.sql.exec("UPDATE paper_account_v2 SET cash=cash+?,updated_at=? WHERE id=1",Number(pos.stake)+gross-exitFee,now);
-      this.ctx.storage.sql.exec("INSERT INTO paper_trades_v2 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        crypto.randomUUID(),pos.symbol,pos.network,pos.pool_address,pos.timeframe,pos.stake,pos.entry_price,target,
-        entryFee,exitFee,pnl,"BOLLINGER_55_NET_PROFIT",pos.opened_at,now);
-      this.ctx.storage.sql.exec("DELETE FROM paper_positions_v2 WHERE id=?",pos.id); closed++;
+
+  async tick() {
+    if (!this.account()?.enabled) return this.status({ tick: "disabled", message: "Simulation arrêtée : aucun cycle exécuté. Appuyez d'abord sur « Démarrer »." });
+    const started = Date.now();
+    const market = this.env.MARKET_STATE.get(this.env.MARKET_STATE.idFromName("global"));
+    const response = await market.fetch("https://state/paper-data");
+    const data = await response.json();
+    if (!response.ok || !data.ok) throw new Error("Données de marché indisponibles : " + (data.error || "HTTP " + response.status));
+    const signals = await this.ctx.storage.get("paper_last_signals") || {};
+    // Everything below is synchronous until the final writes, so a cycle is atomic.
+    const account = this.account();
+    if (!account?.enabled) return this.status({ tick: "disabled", message: "Simulation arrêtée pendant le cycle." });
+    const now = Date.now(), nowSeconds = Math.floor(now / 1000);
+    const blank = () => ({ pools: 0, price_ok: 0, price_missing: 0, price_stale: 0, candles: 0, timeframes_ready: 0, signals: 0 });
+    const d = { pools_received: 0, prices_available: 0, prices_missing: 0, stale_prices: 0, candles_available: 0,
+      timeframes_ready: 0, signals_detected: 0, signals_ambiguous: 0, opened: 0, closed: 0, skipped: 0,
+      by_symbol: { DOGE: blank(), PEPE: blank() }, pools: [], decisions: [], marks: {} };
+    let cash = account.cash;
+
+    const series = new Map();
+    for (const pool of data.pools) for (const tf of TIMEFRAMES)
+      series.set(pool.pool_address + ":" + tf.label, aggregateAligned(pool.candles, tf.seconds, pool.fetched_through));
+
+    // Exits first. Only candles that start after the entry count: the candle in
+    // progress at entry time may have reached the target before the purchase.
+    for (const pos of this.positions()) {
+      const candles = series.get(pos.pool_address + ":" + pos.timeframe) || [];
+      const costs = { stake: pos.stake, entryPrice: pos.entry_price, entryFee: pos.entry_fee, feeRate: FEE_RATE, gasPerSide: GAS_PER_SIDE };
+      const from = candles.findIndex(c => c.time * 1000 >= pos.opened_at);
+      const exit = from < 0 ? null : findBollinger55Exit(candles, from, candles.length - 1, costs);
+      const label = { symbol: pos.symbol, pool: pos.pool_address, timeframe: pos.timeframe };
+      if (exit) {
+        cash += pos.stake + exit.gross - exit.exitFee;
+        this.sql.exec("INSERT INTO paper_trades_v2 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+          crypto.randomUUID(), pos.symbol, pos.network, pos.pool_address, pos.timeframe, pos.stake, pos.entry_price, exit.exitPrice,
+          pos.entry_fee, exit.exitFee, exit.net, "BOLLINGER_55_NET_PROFIT", pos.opened_at, now);
+        this.sql.exec("DELETE FROM paper_positions_v2 WHERE id=?", pos.id);
+        d.closed++;
+        d.decisions.push({ ...label, decision: "VIRTUAL_SELL", reason: "Cible 55 % atteinte avec un résultat net positif", exit_price: exit.exitPrice });
+        continue;
+      }
+      const bands = candles.length ? bollingerBands(candles, candles.length - 1) : null;
+      const price = data.pools.find(p => p.pool_address === pos.pool_address)?.price;
+      d.marks[pos.id] = { target_price: bands && bands.upper > bands.lower ? bollinger55ExitPrice("LONG", bands.lower, bands.upper) : null,
+        mark_price: price?.usd ?? null, mark_at: price?.at ?? null,
+        unrealized_net_pnl: price ? netResult({ ...costs, exitPrice: price.usd }).net : null };
+      d.decisions.push({ ...label, decision: "HOLD", reason: "Cible de sortie rentable non atteinte" });
     }
-    const current=this.ctx.storage.sql.exec("SELECT * FROM paper_positions_v2").toArray();
-    const known=new Set(current.map(p=>p.network+":"+p.pool_address+":"+p.timeframe));
-    const pools=marketData.pools||[];
-    for(const pool of pools) {
-      const symbol=String(pool.symbol||"").toUpperCase();
-      const summary=diagnostics.by_symbol[symbol];
-      if(summary) summary.pools++;
-      const price=prices.get(String(pool.pool_address).toLowerCase());
-      if(!price||!Number(price.price_usd)) {
-        diagnostics.prices_missing++; if(summary) summary.price_missing++;
-        diagnostics.decisions.push({symbol,pool:pool.pool_address,decision:"IGNORED",reason:"Prix Ethereum introuvable pour cette adresse de pool"});
-        skipped++;continue;
+
+    const open = this.positions();
+    const held = new Set(open.map(p => p.pool_address + ":" + p.timeframe));
+    for (const pool of data.pools) {
+      const { symbol, pool_address: address, price } = pool, summary = d.by_symbol[symbol];
+      const last = pool.candles.at(-1);
+      d.pools_received++; summary.pools++;
+      d.candles_available += pool.candles.length; summary.candles += pool.candles.length;
+      d.pools.push({ symbol, pool_address: address, followed: pool.followed, price_usd: price?.usd ?? null, price_at: price?.at ?? null,
+        price_source: price?.source ?? null, liquidity_usd: pool.liquidity_usd, candles_10m: pool.candles.length,
+        last_candle: last?.time ?? null, checked_until: pool.fetched_through,
+        aggregated: Object.fromEntries(TIMEFRAMES.map(tf => [tf.label, series.get(address + ":" + tf.label).length])) });
+      const skip = (decision, reason) => { d.skipped++; d.decisions.push({ symbol, pool: address, decision, reason }); };
+      const priceOk = price && price.usd > 0, fresh = priceOk && now - price.at <= PRICE_MAX_AGE_MS;
+      if (!priceOk) { d.prices_missing++; summary.price_missing++; }
+      else if (!fresh) { d.stale_prices++; summary.price_stale++; }
+      else { d.prices_available++; summary.price_ok++; }
+      if (!pool.followed) { skip("IGNORED", "Ancien pool, remplacé par un pool plus liquide"); continue; }
+      if (!priceOk) { skip("IGNORED", "Aucun prix disponible pour ce pool"); continue; }
+      if (!fresh) { skip("IGNORED", `Prix trop ancien : ${Math.round((now - price.at) / 60000)} min, maximum 20`); continue; }
+      if (last && nowSeconds - last.time < 3 * SOURCE_SECONDS && Math.abs(price.usd / last.close - 1) > MAX_PRICE_GAP) {
+        skip("MISMATCH", "Prix et bougies incohérents (écart supérieur à 10 %)"); continue;
       }
-      if(now-Number(price.last_seen||0)>20*60*1000) {
-        diagnostics.stale_prices++; diagnostics.decisions.push({symbol,pool:pool.pool_address,decision:"IGNORED",reason:"Prix trop ancien, plus de 20 minutes"});
-        skipped++;continue;
-      }
-      diagnostics.prices_available++; if(summary) summary.price_ok++;
-      const base=(pool.candles||[]).map(r=>({time:Number(r.candle_time),open:Number(r.open),high:Number(r.high),low:Number(r.low),close:Number(r.close),volume:Number(r.volume)}));
-      diagnostics.candles_available+=base.length; if(summary) summary.candles+=base.length;
-      for(const tf of TIMEFRAMES) {
-        const candles=aggregateCandles(base,600,tf.seconds);
-        if(candles.length<21) { diagnostics.decisions.push({symbol,pool:pool.pool_address,timeframe:tf.label,decision:"NOT_READY",reason:"Moins de 21 bougies agrégées"}); continue; }
-        diagnostics.timeframes_ready++; if(summary) summary.timeframes_ready++;
-        const key=pool.network+":"+pool.pool_address+":"+tf.label;
-        if(known.has(key)) continue;
-        const i=candles.length-1,last=candles[i],prev=candles[i-1];
-        // Use the last fully closed aggregate candle only. Do not trade on a partial bucket.
-        if(now-last.time*1000<tf.seconds*1000) { diagnostics.decisions.push({symbol,pool:pool.pool_address,timeframe:tf.label,decision:"WAIT",reason:"Dernière bougie non clôturée"}); continue; }
-        const bands=bollingerBands(candles,i,20,2);
-        if(!bands) continue;
-        const lowerTouch=last.low<=bands.lower&&last.high>=bands.lower;
-        const upperTouch=last.low<=bands.upper&&last.high>=bands.upper;
-        if(lowerTouch&&upperTouch) { diagnostics.signals_ambiguous++; diagnostics.decisions.push({symbol,pool:pool.pool_address,timeframe:tf.label,decision:"SKIP",reason:"Bougie ambiguë, contact des deux bandes"}); continue; }
-        if(!lowerTouch) { diagnostics.decisions.push({symbol,pool:pool.pool_address,timeframe:tf.label,decision:"NO_SIGNAL",reason:"Pas de contact avec la bande basse"}); continue; }
-        diagnostics.signals_detected++; if(summary) summary.signals++;
-        const entry=Number(price.price_usd),stake=STAKE,entryFee=stake*FEE_RATE+3;
-        const cash=Number(this.ctx.storage.sql.exec("SELECT cash FROM paper_account_v2 WHERE id=1").toArray()[0]?.cash??0);
-        if(cash<stake+entryFee||current.length+opened>=4) {skipped++; diagnostics.decisions.push({symbol,pool:pool.pool_address,timeframe:tf.label,decision:"REJECTED",reason:cash<stake+entryFee?"Solde insuffisant pour la mise et les frais":"Limite de 4 positions atteinte"}); continue;}
-        this.ctx.storage.sql.exec("UPDATE paper_account_v2 SET cash=cash-?,updated_at=? WHERE id=1",stake+entryFee,now);
-        this.ctx.storage.sql.exec("INSERT INTO paper_positions_v2 VALUES (?,?,?,?,?,?,?,?,?,?)",
-          crypto.randomUUID(),pool.symbol,pool.network,pool.pool_address,tf.label,stake,entry,entryFee,now,last.time);
-        known.add(key);opened++;
-        diagnostics.decisions.push({symbol,pool:pool.pool_address,timeframe:tf.label,decision:"VIRTUAL_BUY",reason:"Contact avec la bande basse",entry_price:entry});
+      for (const tf of TIMEFRAMES) {
+        const key = address + ":" + tf.label, candles = series.get(key);
+        const decide = (decision, reason, more = {}) => d.decisions.push({ symbol, pool: address, timeframe: tf.label, decision, reason, ...more });
+        const window = checkWindow(candles, tf.seconds, nowSeconds);
+        if (!window.ok) { decide(window.decision, window.reason); continue; }
+        d.timeframes_ready++; summary.timeframes_ready++;
+        const lastBar = candles.at(-1);
+        const { signal, bands } = bollinger55Signal(candles, candles.length - 1);
+        const levels = { candle_time: lastBar.time, low: lastBar.low, lower_band: bands.lower, upper_band: bands.upper };
+        if (signal === "AMBIGUOUS_BOTH_BANDS") { d.signals_ambiguous++; decide("SKIP", "Bougie ambiguë, contact des deux bandes", levels); continue; }
+        if (signal !== "BUY_LONG") { decide("NO_SIGNAL", "Pas de contact avec la bande basse", levels); continue; }
+        d.signals_detected++; summary.signals++;
+        const entryFee = STAKE * FEE_RATE + GAS_PER_SIDE;
+        const refusal = held.has(key) ? "Position déjà ouverte sur cette période"
+          : signals[key] === lastBar.time ? "Signal déjà utilisé pour un achat"
+          : open.length + d.opened >= MAX_POSITIONS ? "Limite de 4 positions atteinte"
+          : cash < STAKE + entryFee ? "Solde insuffisant pour la mise et les frais" : null;
+        if (refusal) { d.skipped++; decide("REJECTED", refusal, levels); continue; }
+        cash -= STAKE + entryFee;
+        this.sql.exec("INSERT INTO paper_positions_v2 VALUES (?,?,?,?,?,?,?,?,?,?)",
+          crypto.randomUUID(), symbol, pool.network, address, tf.label, STAKE, price.usd, entryFee, now, lastBar.time);
+        signals[key] = lastBar.time; held.add(key); d.opened++;
+        decide("VIRTUAL_BUY", "Contact avec la bande basse", { ...levels, entry_price: price.usd });
       }
     }
-    Object.assign(diagnostics,{opened,closed,skipped,evaluated_at:now});
-    await this.ctx.storage.put("paper_last_tick_diagnostics",diagnostics);
-    return this.status({tick:"ok",evaluated_at:now,opened,closed,skipped,
-      note:"Simulation virtuelle uniquement. Frais estimés : 0,8 % par côté et 3 € de gaz par côté. Spread et impact de marché non inclus."});
+    if (d.opened || d.closed) this.sql.exec("UPDATE paper_account_v2 SET cash=?,updated_at=? WHERE id=1", cash, now);
+    if (d.opened) this.ctx.storage.put("paper_last_signals", signals);
+    Object.assign(d, { evaluated_at: now, duration_ms: Date.now() - started });
+    await this.ctx.storage.put("paper_last_tick_diagnostics", d);
+    return this.status({ tick: "ok", evaluated_at: now, opened: d.opened, closed: d.closed, skipped: d.skipped,
+      message: `Cycle exécuté : ${d.signals_detected} signal(aux), ${d.opened} achat(s) et ${d.closed} vente(s) virtuels.`,
+      note: "Simulation virtuelle uniquement. Spread et impact de marché non inclus." });
   }
 }
-function json(data,status=200){return new Response(JSON.stringify(data),{status,headers:{"content-type":"application/json; charset=utf-8","cache-control":"no-store"}});}
+
+function json(data, status = 200) {
+  return new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
+}

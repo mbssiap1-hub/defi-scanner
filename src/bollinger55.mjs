@@ -56,6 +56,32 @@ export function bollinger55ExitPrice(side, lower, upper, progress = 0.55) {
     : upper - progress * (upper-lower);
 }
 
+export function netResult({ stake, entryPrice, entryFee, exitPrice, feeRate, gasPerSide }) {
+  const gross = stake * (exitPrice / entryPrice - 1);
+  const exitFee = Math.max(0, stake + gross) * feeRate + gasPerSide;
+  return { gross, exitFee, net: gross - entryFee - exitFee };
+}
+
+// Lowest exit price that pays back every cost of the position.
+export function breakEvenPrice({ stake, entryPrice, entryFee, feeRate, gasPerSide }) {
+  return entryPrice * (entryFee + gasPerSide + stake) / (stake * (1 - feeRate));
+}
+
+// Finds the first candle in [from, to] that reaches the 55% target with a positive
+// net result. The target active during candle j comes from the bands of candle j-1:
+// using candle j's own close would be look-ahead, since its high may precede it.
+export function findBollinger55Exit(candles, from, to, position, config = BOLLINGER_55_CONFIG) {
+  for (let j = Math.max(1, from); j <= to; j++) {
+    const bands = bollingerBands(candles, j - 1, config.period, config.standard_deviations);
+    if (!bands || !(bands.upper > bands.lower)) continue;
+    const exitPrice = bollinger55ExitPrice("LONG", bands.lower, bands.upper, config.exit_progress);
+    if (candles[j].high < exitPrice) continue;
+    const result = netResult({ ...position, exitPrice });
+    if (result.net > 0) return { index: j, exitPrice, ...result };
+  }
+  return null;
+}
+
 export function backtestBollinger55(inputCandles, options = {}) {
   const candles = validateCandles(inputCandles);
   const config = { ...BOLLINGER_55_CONFIG, ...options };
@@ -86,24 +112,10 @@ export function backtestBollinger55(inputCandles, options = {}) {
     if (equity < stake + entryFee) { insufficientCapitalSignals++; break; }
     positionsOpened++;
 
-    let exitIndex = null, exitPrice = null, reason = null;
     const lastIndex = maxHolding > 0 ? Math.min(candles.length-1,entryIndex+maxHolding) : candles.length-1;
-    for (let j=entryIndex;j<=lastIndex;j++) {
-      const bands = bollingerBands(candles,j,config.period,config.standard_deviations);
-      if (!bands) continue;
-      const threshold = bollinger55ExitPrice(side,bands.lower,bands.upper,config.exit_progress);
-      const touched = side === "LONG" ? candles[j].high >= threshold : candles[j].low <= threshold;
-      if (!touched) continue;
-      const gross = side === "LONG"
-        ? stake * (threshold/entry - 1)
-        : stake * (1 - threshold/entry);
-      const exitNotional = stake + gross;
-      const exitFee = Math.max(0,exitNotional) * feeRate + gasPerSide;
-      if (gross - entryFee - exitFee > 0) {
-        exitIndex=j; exitPrice=threshold; reason="BOLLINGER_55_NET_PROFIT"; break;
-      }
-    }
-    if (exitIndex === null) {
+    const exit = findBollinger55Exit(candles, entryIndex, lastIndex,
+      { stake, entryPrice: entry, entryFee, feeRate, gasPerSide }, config);
+    if (!exit) {
       openUnclosed = 1;
       const last = candles[candles.length-1];
       const markGross = stake * (last.close/entry - 1);
@@ -117,11 +129,8 @@ export function backtestBollinger55(inputCandles, options = {}) {
       };
       break;
     } // one unresolved position blocks overlapping entries
-    const gross = side === "LONG"
-      ? stake * (exitPrice/entry - 1)
-      : stake * (1 - exitPrice/entry);
-    const exitFee = Math.max(0,stake+gross)*feeRate+gasPerSide;
-    const net = gross-entryFee-exitFee;
+    const { index: exitIndex, exitPrice, gross, exitFee, net } = exit;
+    const reason = "BOLLINGER_55_NET_PROFIT";
     equity += net;
     peak = Math.max(peak,equity);
     maxDrawdown = Math.max(maxDrawdown,peak>0?(peak-equity)/peak*100:0);
@@ -156,7 +165,7 @@ export function backtestBollinger55(inputCandles, options = {}) {
     ambiguous_candles_skipped:ambiguousCandles,
     assumptions:{period:config.period,standard_deviations:config.standard_deviations,
       exit_progress:config.exit_progress,entry:"band touch on closed candle, next candle open",
-      exit:"55% from entry-side band toward opposite band, only if estimated net P&L is positive",
+      exit:"55% from lower to upper band of the previous closed candle, only if estimated net P&L is positive",
       fee_rate_per_side_pct:feeRate*100,gas_per_side:gasPerSide,
       max_holding_candles:maxHolding||null,ambiguous_candle:"skip if both bands touched",
       execution:"long-only spot simulation, no short selling"},

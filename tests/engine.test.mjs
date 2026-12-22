@@ -1,0 +1,132 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { fakeCtx, namespace } from "./helpers/fake-do.mjs";
+import { PaperState } from "../src/paper-state.js";
+import { MarketState } from "../src/market-state.js";
+import { TOKENS } from "../src/market-data.mjs";
+import worker from "../src/index.js";
+
+const HOUR = 3600, POOL = "0xA43fe16908251ee70EF74718545e4FE6C5cCEc9f";
+const T0 = Date.UTC(2026, 11, 22, 12, 5) / 1000; // five minutes after a 30m/1h/2h/4h close
+const at = (t, seconds) => t.mock.timers.setTime(seconds * 1000);
+
+// Synthetic series for tests only: flat noise, then a dip in the last candles.
+function series(end, count, dip = true) {
+  return Array.from({ length: count }, (_, i) => {
+    const time = end - (count - i) * 600, p = i >= count - 3 && dip ? 0.9 : i % 2 ? 1.01 : 0.99;
+    return { time, open: p, high: p + 0.001, low: p - 0.001, close: p, volume: 1 };
+  });
+}
+async function setup(t, pools) {
+  t.mock.timers.enable({ apis: ["Date"], now: T0 * 1000 });
+  const market = { pools, fetch: async () => Response.json({ ok: true, pools: market.pools }) };
+  const state = new PaperState(fakeCtx(), { MARKET_STATE: namespace(market) });
+  const call = async (path, method = "POST") => (await state.fetch(new Request("https://p/" + path, { method }))).json();
+  return { state, market, call };
+}
+const pool = (candles, now, usd = candles.at(-1).close) => ({ symbol: "PEPE", network: "ethereum", pool_address: POOL, followed: true,
+  price: { usd, at: now * 1000, source: "test" }, liquidity_usd: 1, fetched_through: now, candles });
+
+test("a stopped simulation explains why nothing ran", async t => {
+  const { call } = await setup(t, []);
+  const r = await call("tick");
+  assert.equal(r.tick, "disabled");
+  assert.match(r.message, /arrêtée/);
+});
+test("lower-band contact buys once, with coherent cash, and never twice on one signal", async t => {
+  const { call } = await setup(t, [pool(series(T0 - 300, 24 * 25), T0)]);
+  await call("start");
+  const r = await call("tick");
+  assert.ok(r.opened >= 1);
+  const spent = r.open_positions.reduce((s, p) => s + p.stake + p.entry_fee, 0);
+  assert.ok(Math.abs(r.cash + spent - 200) < 1e-9);
+  assert.equal((await call("tick")).opened, 0);
+});
+test("old candles produce no signal even with a fresh price", async t => {
+  const { call } = await setup(t, [pool(series(T0 - 300 - 40 * HOUR, 24 * 25), T0)]);
+  await call("start");
+  const r = await call("tick");
+  assert.equal(r.opened, 0);
+  assert.ok(r.diagnostics.candles_available > 0);
+  assert.ok(r.diagnostics.decisions.every(d => d.decision === "STALE_CANDLES"));
+});
+test("a stale price is refused but candles are still counted", async t => {
+  const p = pool(series(T0 - 300, 24 * 25), T0); p.price.at -= 21 * 60000;
+  const { call } = await setup(t, [p]);
+  await call("start");
+  const r = await call("tick");
+  assert.equal(r.opened, 0);
+  assert.equal(r.diagnostics.stale_prices, 1);
+  assert.equal(r.diagnostics.candles_available, 600);
+});
+test("a profitable target closes the position and the account balances", async t => {
+  const first = series(T0 - 300, 24 * 25);
+  const { call, market } = await setup(t, [pool(first, T0, 0.5)]); // very low entry so that costs are covered
+  market.pools[0].candles.at(-1).close = 0.9;
+  await call("start");
+  market.pools[0].price.usd = 0.82;
+  await call("tick");
+  // Rally strong enough to pay 6.4 EUR of costs on a 25 EUR stake.
+  const later = T0 + 8 * HOUR;
+  const rally = Array.from({ length: 48 }, (_, i) => ({ time: T0 - 300 + i * 600, open: 1.2, high: 1.3, low: 1.1, close: 1.2, volume: 1 }));
+  at(t, later);
+  market.pools = [pool([...first, ...rally], later)];
+  const r = await call("tick");
+  assert.ok(r.closed >= 1, JSON.stringify(r.diagnostics.decisions));
+  assert.ok(r.closed_trades.every(x => x.pnl > 0));
+  const reserved = r.open_positions.reduce((s, p) => s + p.stake + p.entry_fee, 0);
+  assert.ok(Math.abs(r.cash + reserved - 200 - r.realized_pnl) < 1e-5);
+});
+
+function mockApis(t, { price = 200 } = {}) {
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    url = new URL(url); calls.push({ url, init });
+    if (url.host === "api.dexscreener.com") {
+      if (price !== 200) return new Response("", { status: price });
+      const token = url.pathname.split("/").at(-1), pepe = token === TOKENS.PEPE;
+      return Response.json([{ chainId: "ethereum", pairAddress: pepe ? POOL : "0xD09e", priceUsd: "1", baseToken: { address: token }, liquidity: { usd: 1e6 } }]);
+    }
+    const start = Number(url.searchParams.get("start")), limit = Number(url.searchParams.get("limit")), rows = [];
+    for (let s = start; s <= Date.now() / 1000 && rows.length < limit; s += 600)
+      rows.push({ time_open: new Date(s * 1000).toISOString(), open: 1, high: 1, low: 1, close: 1, volume: 1 });
+    return Response.json(rows);
+  });
+  return calls;
+}
+test("refresh stores both assets, pages the history, throttles, then only writes new candles", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: T0 * 1000 });
+  const calls = mockApis(t), ctx = fakeCtx();
+  const state = new MarketState(ctx, {});
+  await new Promise(r => setImmediate(r));
+  const refresh = async () => (await state.fetch(new Request("https://s/refresh", { method: "POST" }))).json();
+  const r = await refresh();
+  assert.equal(r.complete, true, JSON.stringify(r));
+  assert.deepEqual(r.ohlcv.map(x => [x.symbol, x.pages]), [["DOGE", 3], ["PEPE", 3]]);
+  assert.ok(r.ohlcv.every(x => x.candles_saved > 1000));
+  assert.ok(calls.every(c => c.url.pathname.includes("ethereum")));
+  assert.equal((await refresh()).throttled, true);
+  at(t, T0 + 600);
+  assert.deepEqual((await refresh()).ohlcv.map(x => x.candles_saved), [1, 1]);
+});
+test("a price outage falls back to the last real candle close and reports the error", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: T0 * 1000 });
+  mockApis(t); const ctx = fakeCtx(), state = new MarketState(ctx, {});
+  await new Promise(r => setImmediate(r));
+  const refresh = async () => (await state.fetch(new Request("https://s/refresh", { method: "POST" }))).json();
+  await refresh(); at(t, T0 + 3000); t.mock.restoreAll(); mockApis(t, { price: 429 });
+  const r = await refresh();
+  assert.equal(r.complete, false);
+  assert.match(r.prices[0].error, /429/);
+  const data = await (await state.fetch(new Request("https://s/paper-data"))).json();
+  assert.ok(data.pools.every(p => p.price.source.startsWith("DexPaprika") && Date.now() - p.price.at < 20 * 60000));
+});
+test("the router exposes explicit JSON errors and blocks foreign origins", async () => {
+  const go = (path, init) => worker.fetch(new Request("https://x.dev" + path, init), {});
+  assert.equal((await go("/api/health")).status, 200);
+  assert.equal((await go("/nope")).status, 404);
+  assert.equal((await go("/api/paper/tick", { method: "POST", headers: { origin: "https://evil.dev" } })).status, 403);
+  const broken = await go("/api/paper/status");
+  assert.equal(broken.status, 500);
+  assert.equal((await broken.json()).ok, false);
+});

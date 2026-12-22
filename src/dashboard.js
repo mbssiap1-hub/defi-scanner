@@ -1,3 +1,104 @@
-export const DASHBOARD_HTML = "<!doctype html>\n<html lang=\"fr\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta name=\"theme-color\" content=\"#101827\"><title>DEFI SCANNER · Paper trading</title><style>\n*{box-sizing:border-box}body{margin:0;background:#0b1220;color:#e8eef8;font:16px system-ui}header,main,footer{max-width:760px;margin:auto;padding:18px}header{background:#101827;border-bottom:1px solid #29394e}h1{margin:3px 0;font-size:28px}h1 span,.ok{color:#52d6b2}.sub,.muted{color:#91a4bd;font-size:14px}.card{background:#142236;border:1px solid #29394e;border-radius:13px;padding:15px;margin:12px 0}.actions{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}button{background:#29415d;color:#eef;border:0;border-radius:8px;padding:13px 15px;font-weight:700;font-size:15px}button:disabled{opacity:.55}.stop{background:#633744}.line{display:flex;justify-content:space-between;gap:12px;padding:9px 0;border-bottom:1px solid #29394e}.line:last-child{border:0}.warn{color:#f4c66b}footer{text-align:center;color:#718198;font-size:12px}\n</style></head><body><header><div class=\"sub\">ETHEREUM MAINNET · SIMULATION VIRTUELLE</div><h1>DEFI <span>SCANNER</span></h1><div class=\"sub\">DOGE et PEPE · Bollinger 20 / 2σ · sortie 55 %</div></header>\n<main><h2>Compte virtuel</h2><div id=\"status\" class=\"card\">Chargement du compte virtuel…</div>\n<div class=\"actions\"><button id=\"start\">Démarrer la simulation</button><button id=\"tick\">Exécuter un cycle</button><button id=\"stop\" class=\"stop\">Arrêter</button><button id=\"refresh\">Actualiser</button><button id=\"marketRefresh\">Actualiser les données marché</button></div>\n<div class=\"card\"><b>Règles de simulation</b><div class=\"line\"><span>Capital initial</span><b>200 €</b></div><div class=\"line\"><span>Mise par position</span><b>25 €</b></div><div class=\"line\"><span>Positions simultanées maximum</span><b>4</b></div><div class=\"line\"><span>Frais</span><b>0,8 % / côté + 3 € gaz / côté</b></div><div class=\"line\"><span>Réseau et actifs</span><b>Ethereum · DOGE / PEPE</b></div></div>\n<div id=\"positions\"></div><div id=\"trades\"></div><div id=\"diagnostics\"></div><p class=\"muted\">Simulation virtuelle uniquement. Les prix et bougies historiques doivent être disponibles et récents. Les cycles sont manuels, aucun ordre réel n’est envoyé.</p></main><footer>DEFI SCANNER · PAPER TRADING · AUCUN PORTEFEUILLE CONNECTÉ</footer>\n<script>\nconst $=id=>document.getElementById(id);\nconst eur=n=>new Intl.NumberFormat('fr-FR',{style:'currency',currency:'EUR'}).format(Number(n)||0);\nconst esc=s=>String(s??'').replace(/[&<>\"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;'}[c]));\nasync function api(path,method='GET',timeout=15000){\n const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),timeout);\n try{const r=await fetch('/api/paper/'+path,{method,headers:{accept:'application/json'},cache:'no-store',signal:controller.signal});const d=await r.json();if(!r.ok||!d.ok)throw Error(d.error||'Erreur HTTP '+r.status);return d}\n catch(e){if(e.name==='AbortError')throw Error('Le serveur ne répond pas après '+Math.round(timeout/1000)+' secondes');throw e}\n finally{clearTimeout(timer)}\n}\nfunction render(d){\n $('status').innerHTML='<div class=\"line\"><span>État</span><b class=\"'+(d.enabled?'ok':'warn')+'\">'+(d.enabled?'SIMULATION ACTIVE':'ARRÊTÉE')+'</b></div><div class=\"line\"><span>Solde disponible</span><b>'+eur(d.cash)+'</b></div><div class=\"line\"><span>Capital réservé</span><b>'+eur(d.reserved_stake)+'</b></div><div class=\"line\"><span>Résultat réalisé</span><b>'+eur(d.realized_pnl)+'</b></div><div class=\"line\"><span>Positions ouvertes</span><b>'+d.position_count+'</b></div><div class=\"muted\">Capital de départ : '+eur(d.initial_capital)+' · '+esc(d.network)+'</div>';\n $('positions').innerHTML='<h3>Positions virtuelles</h3>'+(d.open_positions||[]).map(p=>'<div class=\"card\"><b>'+esc(p.symbol)+' · '+esc(p.timeframe)+'</b><div class=\"line\"><span>Entrée</span><b>'+Number(p.entry_price).toPrecision(7)+'</b></div><div class=\"line\"><span>Mise</span><b>'+eur(p.stake)+'</b></div></div>').join('')||'<div class=\"card muted\">Aucune position ouverte.</div>';\n $('trades').innerHTML='<h3>Derniers trades clôturés</h3>'+(d.closed_trades||[]).map(t=>'<div class=\"card\"><b>'+esc(t.symbol)+' · '+esc(t.timeframe)+'</b><div class=\"line\"><span>Résultat net</span><b>'+eur(t.pnl)+'</b></div></div>').join('')||'<div class=\"card muted\">Aucun trade clôturé.</div>';\n const x=d.diagnostics;\n $('diagnostics').innerHTML=x?'<h3>Diagnostic du dernier cycle</h3><div class=\"card\"><div class=\"line\"><span>Pools reçus</span><b>'+x.pools_received+'</b></div><div class=\"line\"><span>Prix disponibles / absents / périmés</span><b>'+x.prices_available+' / '+x.prices_missing+' / '+x.stale_prices+'</b></div><div class=\"line\"><span>Bougies reçues</span><b>'+x.candles_available+'</b></div><div class=\"line\"><span>Périodes prêtes</span><b>'+x.timeframes_ready+'</b></div><div class=\"line\"><span>Signaux / ambigus</span><b>'+x.signals_detected+' / '+x.signals_ambiguous+'</b></div><div class=\"line\"><span>Positions ouvertes / clôturées</span><b>'+x.opened+' / '+x.closed+'</b></div><div class=\"line\"><span>Cycles ignorés</span><b>'+x.skipped+'</b></div>'+Object.entries(x.by_symbol||{}).map(([symbol,v])=>'<p><b>'+esc(symbol)+'</b> : '+v.pools+' pool(s), '+v.price_ok+' prix valides, '+v.candles+' bougies, '+v.timeframes_ready+' périodes prêtes, '+v.signals+' signal(aux).</p>').join('')+(x.decisions||[]).slice(-12).map(v=>'<div class=\"line\"><span>'+esc(v.symbol)+' · '+esc(v.timeframe||'')+' · '+esc(v.decision)+'</span><span>'+esc(v.reason)+'</span></div>').join('')+'</div>':'<h3>Diagnostic du dernier cycle</h3><div class=\"card muted\">Aucun cycle diagnostiqué pour le moment.</div>';\n}\nasync function run(path,method,buttonId){\n const button=buttonId?$(buttonId):null;if(button)button.disabled=true;\n try{render(await api(path,method))}\n catch(e){$('status').textContent='Erreur : '+e.message}\n finally{if(button)button.disabled=false}\n}\n$('start').addEventListener('click',()=>run('start','POST','start'));\n$('tick').addEventListener('click',()=>run('tick','POST','tick'));\n$('stop').addEventListener('click',()=>run('stop','POST','stop'));\n$('refresh').addEventListener('click',()=>run('status','GET','refresh'));\n$('marketRefresh').addEventListener('click',async()=>{\n const button=$('marketRefresh');button.disabled=true;\n try{const r=await fetch('/api/paper/refresh-market',{method:'POST',cache:'no-store',signal:AbortSignal.timeout(90000)});const d=await r.json();if(!r.ok)throw Error('Actualisation HTTP '+r.status);\n try{render(await api('status'))}catch(e){$('status').textContent='Compte : '+e.message}\n $('diagnostics').innerHTML='<h3>Résultat de l’actualisation marché</h3><div class=\"card\"><div class=\"line\"><span>Prix · HTTP '+esc(d.prices?.http_status)+'</span><b>'+esc(d.prices?.symbols_saved??0)+' enregistré(s)</b></div><p class=\"muted\">'+esc(d.prices?.note||d.prices?.errors?.join('; ')||'Aucun détail')+'</p><div class=\"line\"><span>OHLCV · HTTP '+esc(d.ohlcv?.http_status)+'</span><b>'+esc(d.ohlcv?.candles_saved??0)+' bougie(s)</b></div><p class=\"muted\">'+esc(d.ohlcv?.note||d.ohlcv?.error||'Aucun détail')+'</p></div>';\n }catch(e){$('status').textContent='Erreur actualisation : '+e.message}\n finally{button.disabled=false}\n});\nrun('status','GET');\n</script></body></html>";
-export const DASHBOARD_MANIFEST = "{\"name\":\"DEFI SCANNER\",\"short_name\":\"DEFI SCANNER\",\"start_url\":\"./\",\"display\":\"standalone\",\"background_color\":\"#0b1220\",\"theme_color\":\"#101827\",\"icons\":[]}";
-export const DASHBOARD_SW = "const CACHE='defi-scanner-paper-v8';const FILES=['./','./index.html','./manifest.webmanifest'];self.addEventListener('install',e=>e.waitUntil(caches.open(CACHE).then(c=>c.addAll(FILES)).then(()=>self.skipWaiting())));self.addEventListener('activate',e=>e.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(k=>k!==CACHE).map(k=>caches.delete(k)))).then(()=>self.clients.claim())));self.addEventListener('fetch',e=>{if(e.request.method==='GET'&&new URL(e.request.url).origin===location.origin)e.respondWith(fetch(e.request).catch(()=>caches.match(e.request)))})";
+// Dashboard served by the Worker. The page is a plain template literal: do not use
+// backticks, "${" or backslashes inside it.
+export const DASHBOARD_HTML = `<!doctype html>
+<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#101827">
+<title>DEFI SCANNER · Paper trading</title><link rel="manifest" href="/manifest.webmanifest"><link rel="icon" href="data:,">
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0b1220;color:#e8eef8;font:16px system-ui}header,main,footer{max-width:760px;margin:auto;padding:18px}
+header{background:#101827;border-bottom:1px solid #29394e}h1{margin:3px 0;font-size:28px}h1 span,.ok{color:#52d6b2}h2{font-size:20px}h3{margin:22px 0 0}
+.sub,.muted{color:#91a4bd;font-size:14px}.card{background:#142236;border:1px solid #29394e;border-radius:13px;padding:15px;margin:12px 0;overflow-wrap:anywhere}
+.actions{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:12px 0}button{background:#29415d;color:#eef;border:0;border-radius:8px;padding:13px 10px;min-height:48px;font-weight:700;font-size:15px;touch-action:manipulation}
+button.main{background:#1f7a66;grid-column:1/-1}button:disabled{opacity:.55}.stop{background:#633744}
+.line{display:flex;justify-content:space-between;gap:12px;padding:9px 0;border-bottom:1px solid #29394e}.line:last-child{border:0}.line>:last-child{text-align:right}
+.warn{color:#f4c66b}.bad{color:#ff8f8f}#message{border-left:4px solid #52d6b2}#message.bad{border-left-color:#ff8f8f}#message.warn{border-left-color:#f4c66b}
+footer{text-align:center;color:#8496ae;font-size:12px}
+</style></head><body>
+<header><div class="sub">ETHEREUM MAINNET · SIMULATION VIRTUELLE</div><h1>DEFI <span>SCANNER</span></h1><div class="sub">DOGE et PEPE · Bollinger 20 / 2σ · sortie 55 %</div></header>
+<main>
+<div class="actions"><button id="tick" class="main">Exécuter un cycle</button><button id="start">Démarrer</button><button id="stop" class="stop">Arrêter</button><button id="marketRefresh">Actualiser le marché</button><button id="refresh">Actualiser l’affichage</button></div>
+<div id="message" class="card" role="status" aria-live="polite">Chargement…</div>
+<h2>Compte virtuel</h2><div id="status" class="card muted">Chargement du compte virtuel…</div>
+<div id="market"></div><div id="positions"></div><div id="trades"></div><div id="diagnostics"></div>
+<div class="card"><b>Règles de simulation</b><div class="line"><span>Mise / positions max.</span><b>25 € / 4</b></div><div class="line"><span>Frais par côté</span><b>0,8 % + 3 € de gaz</b></div><div class="line"><span>Hausse nécessaire pour couvrir les frais</span><b id="move">–</b></div></div>
+<p class="muted">Cycles manuels, aucun ordre réel. Le « DOGE » suivi est un jeton ERC-20 sur Ethereum, pas la monnaie native de la blockchain Dogecoin.</p>
+</main><footer>DEFI SCANNER V9 · AUCUN PORTEFEUILLE CONNECTÉ</footer>
+<script>
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const eur=n=>n==null?'–':new Intl.NumberFormat('fr-FR',{style:'currency',currency:'EUR'}).format(n);
+const usd=n=>n==null?'–':new Intl.NumberFormat('fr-FR',{style:'currency',currency:'USD',maximumFractionDigits:0}).format(n);
+const px=n=>n==null?'–':new Intl.NumberFormat('fr-FR',{maximumSignificantDigits:6}).format(n)+' $';
+const when=ms=>ms?new Date(ms).toLocaleString('fr-FR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}):'–';
+const age=ms=>{if(!ms)return 'jamais';const m=Math.max(0,Math.round((Date.now()-ms)/60000));return m<60?'il y a '+m+' min':m<2880?'il y a '+Math.round(m/60)+' h':'il y a '+Math.round(m/1440)+' j'};
+const line=(label,value,cls)=>'<div class="line"><span>'+esc(label)+'</span><b class="'+(cls||'')+'">'+esc(value)+'</b></div>';
+const card=(title,body)=>'<div class="card"><b>'+esc(title)+'</b>'+body+'</div>';
+const section=(title,items,empty)=>'<h3>'+esc(title)+'</h3>'+(items.length?items.join(''):'<div class="card muted">'+esc(empty)+'</div>');
+const pnlClass=n=>n>0?'ok':n<0?'bad':'';
+function say(text,cls){const m=$('message');m.className='card '+(cls||'');m.textContent=new Date().toLocaleTimeString('fr-FR')+' · '+text}
+async function api(path,method,timeout){
+ const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),timeout);
+ try{
+  const r=await fetch(path,{method,cache:'no-store',headers:{accept:'application/json'},signal:controller.signal});
+  let d;try{d=await r.json()}catch(e){if(e.name==='AbortError')throw e;throw Error('Réponse illisible du serveur (HTTP '+r.status+')')}
+  if(!r.ok||!d.ok)throw Error(d.error||refreshErrors(d)||'Erreur HTTP '+r.status);
+  return d;
+ }catch(e){
+  if(e.name==='AbortError')throw Error('Le serveur ne répond pas après '+Math.round(timeout/1000)+' secondes');
+  if(e instanceof TypeError)throw Error('Connexion au serveur impossible');
+  throw e;
+ }finally{clearTimeout(timer)}
+}
+const refreshErrors=m=>m?[...(m.prices||[]),...(m.ohlcv||[])].filter(x=>x.error).map(x=>x.symbol+' ('+x.source+') : '+x.error).join(' ; ')||(m.ok===false?m.error||'':''):'';
+function refreshText(m){
+ if(!m)return '';
+ if(m.throttled)return m.note;
+ const errors=refreshErrors(m);
+ const saved=(m.ohlcv||[]).map(x=>x.symbol+' +'+x.candles_saved+' bougie(s)').join(', ');
+ return 'Marché : '+saved+(errors?'. Erreurs : '+errors:'');
+}
+function renderAccount(d){
+ $('status').className='card';
+ $('status').innerHTML=line('État',d.enabled?'SIMULATION ACTIVE':'ARRÊTÉE',d.enabled?'ok':'warn')+line('Solde disponible',eur(d.cash))+line('Capital réservé',eur(d.reserved_stake))+line('Résultat net réalisé',eur(d.realized_pnl),pnlClass(d.realized_pnl))+line('Positions ouvertes / trades clôturés',d.position_count+' / '+d.total_trades)+'<div class="muted">Capital de départ : '+eur(d.initial_capital)+'</div>';
+ $('move').textContent='+'+String(d.required_move_pct).replace('.',',')+' %';
+ $('positions').innerHTML=section('Positions virtuelles',d.open_positions.map(p=>card(p.symbol+' · '+p.timeframe,line('Ouverte',when(p.opened_at))+line('Prix d’entrée',px(p.entry_price))+line('Dernier prix',px(p.mark_price))+line('Cible 55 %',px(p.target_price))+line('Seuil de rentabilité',px(p.break_even_price))+line('Résultat net estimé',eur(p.unrealized_net_pnl),pnlClass(p.unrealized_net_pnl)))),'Aucune position ouverte.');
+ $('trades').innerHTML=section('Historique des trades',d.closed_trades.slice(0,20).map(t=>card(t.symbol+' · '+t.timeframe,line('Ouvert / clôturé',when(t.opened_at)+' / '+when(t.closed_at))+line('Entrée / sortie',px(t.entry_price)+' / '+px(t.exit_price))+line('Frais',eur(t.entry_fee+t.exit_fee))+line('Résultat net',eur(t.pnl),pnlClass(t.pnl)))),'Aucun trade clôturé.');
+ const x=d.diagnostics;
+ $('diagnostics').innerHTML='<h3>Diagnostic du dernier cycle</h3>'+(x?'<div class="card">'+line('Exécuté',when(x.evaluated_at)+(x.duration_ms==null?'':' ('+x.duration_ms+' ms)'))+line('Pools reçus',x.pools_received)+line('Prix valides / absents / périmés',x.prices_available+' / '+x.prices_missing+' / '+x.stale_prices)+line('Bougies 10 min',x.candles_available)+line('Périodes exploitables',x.timeframes_ready)+line('Signaux / ambigus',x.signals_detected+' / '+x.signals_ambiguous)+line('Achats / ventes virtuels',x.opened+' / '+x.closed)+line('Refus',x.skipped)+'</div><div class="card"><b>Décisions</b>'+(x.decisions||[]).map(v=>'<div class="line"><span>'+esc(v.symbol)+' '+esc(v.timeframe||'')+'</span><span>'+esc(v.reason)+'</span></div>').join('')+'</div>':'<div class="card muted">Aucun cycle exécuté pour le moment.</div>');
+}
+function renderMarket(m){
+ $('market').innerHTML=section('Données de marché',m.pools.filter(p=>p.followed||p.candles_10m).map(p=>{
+  const fresh=p.price&&p.price_age_minutes<=20;
+  return card(p.symbol+(p.followed?'':' · ancien pool'),line('Prix',px(p.price&&p.price.usd))+line('Âge du prix',age(p.price&&p.price.at),fresh?'ok':'warn')+line('Source du prix',p.price?p.price.source:'–')+line('Liquidité / volume 24 h',usd(p.liquidity_usd)+' / '+usd(p.volume_24h_usd))+line('Bougies 10 min',p.candles_10m)+line('Dernière bougie',p.last_candle?age((p.last_candle+600)*1000):'aucune')+line('Bougies 30m / 1h / 2h / 4h',Object.values(p.aggregated).join(' / '))+'<div class="muted">Pool '+esc(p.pool_address)+'</div>');
+ }),'Aucune donnée. Appuyez sur « Actualiser le marché ».');
+}
+async function loadMarket(){
+ try{renderMarket(await api('/api/market/status','GET',20000))}
+ catch(e){$('market').innerHTML=section('Données de marché',[],'Indisponibles : '+e.message)}
+}
+// Each button is independent: it always ends re-enabled with a visible result.
+function action(id,label,task){
+ $(id).addEventListener('click',async()=>{
+  const b=$(id),text=b.textContent;b.disabled=true;b.textContent=label;say(label);
+  try{const [t,cls]=await task();say(t,cls)}catch(e){say('Erreur : '+e.message,'bad')}
+  finally{b.disabled=false;b.textContent=text}
+ });
+}
+const account=async(path,method,timeout)=>{const d=await api('/api/paper/'+path,method,timeout);renderAccount(d);return d};
+action('start','Démarrage…',async()=>[(await account('start','POST',15000)).message]);
+action('stop','Arrêt…',async()=>[(await account('stop','POST',15000)).message]);
+action('tick','Cycle en cours…',async()=>{const d=await account('tick','POST',90000);await loadMarket();const bad=refreshErrors(d.market_refresh);return [d.message+' '+refreshText(d.market_refresh),d.tick!=='ok'||bad?'warn':'']});
+action('marketRefresh','Collecte en cours…',async()=>{const m=await api('/api/paper/refresh-market','POST',90000);await loadMarket();return [refreshText(m),m.throttled||refreshErrors(m)?'warn':'']});
+action('refresh','Actualisation…',async()=>{await Promise.all([account('status','GET',15000),loadMarket()]);return ['Affichage à jour.']});
+account('status','GET',15000).then(()=>say('Prêt.')).catch(e=>say('Erreur : '+e.message,'bad'));
+loadMarket();
+if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js').catch(()=>{});
+</script></body></html>`;
+
+export const DASHBOARD_MANIFEST = JSON.stringify({ name: "DEFI SCANNER", short_name: "DEFI SCANNER", start_url: "/",
+  display: "standalone", background_color: "#0b1220", theme_color: "#101827", icons: [] });
+
+// Network first for the page only. API calls never go through the cache.
+export const DASHBOARD_SW = `const CACHE='defi-scanner-paper-v9';
+self.addEventListener('install',e=>e.waitUntil(caches.open(CACHE).then(c=>c.add('/')).then(()=>self.skipWaiting())));
+self.addEventListener('activate',e=>e.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(k=>k!==CACHE).map(k=>caches.delete(k)))).then(()=>self.clients.claim())));
+self.addEventListener('fetch',e=>{if(e.request.mode==='navigate')e.respondWith(fetch(e.request).catch(async()=>(await caches.match('/'))||Response.error()))});`;
