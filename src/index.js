@@ -18,7 +18,40 @@ export default {
       return new Response(DASHBOARD_SW, { headers: { "content-type":"application/javascript; charset=utf-8", "cache-control":"no-cache", "service-worker-allowed":"/" } });
     }
     if (url.pathname === "/api/health" && request.method === "GET") {
-      return json({ ok:true, service:"defi-scanner-cloud", mode:"bollinger-historical-analysis-only", symbols:SYMBOLS, collection:"disabled", live_trading:false });
+      return json({ ok:true, service:"defi-scanner-cloud", mode:"ethereum-execution-preparation", symbols:SYMBOLS, collection:"disabled", live_trading:false });
+    }
+    if (url.pathname === "/api/ethereum/status" && request.method === "GET") {
+      const rpc = env.ETHEREUM_RPC_URL;
+      const wallet = env.EXECUTION_WALLET_ADDRESS || null;
+      const contracts = {
+        DOGE: env.ETHEREUM_DOGE_TOKEN_ADDRESS || null,
+        PEPE: env.ETHEREUM_PEPE_TOKEN_ADDRESS || null
+      };
+      if (!rpc) return json({
+        ok:true, network:"ethereum-mainnet", chain_id:1, capital_eur:200,
+        assets:["DOGE","PEPE"], execution_mode:"LOCKED",
+        checks:{rpc_configured:false,wallet_configured:Boolean(wallet),
+          doge_contract_configured:Boolean(contracts.DOGE),pepe_contract_configured:Boolean(contracts.PEPE),
+          signer_configured:false,live_orders_enabled:false},
+        missing:["ETHEREUM_RPC_URL","EXECUTION_WALLET_ADDRESS","ETHEREUM_DOGE_TOKEN_ADDRESS","ETHEREUM_PEPE_TOKEN_ADDRESS"],
+        message:"Moteur Ethereum déployé en mode verrouillé. Aucun achat ni signature ne peut être exécuté."
+      });
+      try {
+        const response = await fetch(rpc, {method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({jsonrpc:"2.0",id:1,method:"eth_chainId",params:[]})});
+        if (!response.ok) throw new Error("RPC HTTP "+response.status);
+        const result = await response.json();
+        const chainId = Number(BigInt(result.result));
+        return json({
+          ok:true,network:chainId===1?"ethereum-mainnet":"wrong-network",chain_id:chainId,
+          capital_eur:200,assets:["DOGE","PEPE"],execution_mode:"LOCKED",
+          checks:{rpc_configured:true,mainnet_verified:chainId===1,wallet_configured:Boolean(wallet),
+            doge_contract_configured:Boolean(contracts.DOGE),pepe_contract_configured:Boolean(contracts.PEPE),
+            signer_configured:false,live_orders_enabled:false},
+          message:chainId===1?"Ethereum Mainnet RPC joignable. Exécution verrouillée, aucune signature configurée.":"Le RPC configuré n'est pas Ethereum Mainnet."
+        },chainId===1?200:409);
+      } catch(error) {
+        return json({ok:false,network:"ethereum-mainnet",execution_mode:"LOCKED",error:String(error?.message||error),live_orders_enabled:false},503);
+      }
     }
     if (url.pathname === "/api/bollinger55/backtest" && request.method === "GET") {
       const id = env.MARKET_STATE.idFromName("global");
