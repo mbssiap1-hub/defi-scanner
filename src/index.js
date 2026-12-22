@@ -1,8 +1,9 @@
 import { aggregateCandles, diagnoseAggregation, evaluateHybridSignal, backtestHybrid } from "./strategy.mjs";
+import { backtestBollinger55 } from "./bollinger55.mjs";
 import { PaperState } from "./paper-state.js";
 import { DASHBOARD_HTML, DASHBOARD_MANIFEST, DASHBOARD_SW } from "./dashboard.js";
 export { PaperState } from "./paper-state.js";
-const SYMBOLS = ["ETH","BTC","SOL","BNB","XRP","DOGE","LINK","UNI","AAVE","ONDO","ARB","OP","PEPE","SHIB","SUI","AVAX","MKR","CRV","LDO","PENDLE"];
+const SYMBOLS = ["DOGE","PEPE"];
 
 export default {
   async fetch(request, env) {
@@ -29,6 +30,9 @@ export default {
     }
     if (url.pathname === "/api/analysis" && request.method === "GET") {
       return state.fetch("https://state/analysis");
+    }
+    if (url.pathname === "/api/bollinger55/backtest" && request.method === "GET") {
+      try { return await state.fetch("https://state/bollinger55/backtest" + url.search); } catch (error) { return json({ ok:false, error:"Bollinger backtest temporarily unavailable", detail:String(error?.message || error), mode:"historical-backtest-only", live_trading:false },503); }
     }
     if (url.pathname === "/api/backtest" && request.method === "GET") {
       try { return await state.fetch("https://state/backtest" + url.search); } catch (error) { return json({ ok:false, error:"Backtest temporarily unavailable", detail:String(error?.message || error), mode:"historical-backtest-only", live_trading:false }, 503); }
@@ -182,6 +186,40 @@ export class MarketState {
         latest_collection: rows.length ? rows[0].collected_at : null,
         last_run: lastRun, asset_count: assets.length, assets
       });
+    }
+    if (url.pathname === "/bollinger55/backtest" && request.method === "GET") {
+      const intervals = [{label:"5m",seconds:300},{label:"10m",seconds:600},{label:"15m",seconds:900},{label:"20m",seconds:1200},{label:"30m",seconds:1800},{label:"1h",seconds:3600},{label:"2h",seconds:7200},{label:"4h",seconds:14400}];
+      const pools = this.ctx.storage.sql.exec(
+        "SELECT network,pool_address,symbol,MAX(candle_time) AS latest_candle FROM ohlcv_candles WHERE timeframe='10m' AND symbol IN ('DOGE','PEPE') GROUP BY network,pool_address,symbol ORDER BY latest_candle DESC"
+      ).toArray();
+      const results = [];
+      const gasByNetwork = { ethereum:3, solana:0.02, base:0.08, arbitrum:0.15, bsc:0.08, polygon:0.08, avalanche:0.15 };
+      for (const pool of pools) {
+        const rows = this.ctx.storage.sql.exec(
+          "SELECT candle_time,open,high,low,close,volume FROM ohlcv_candles WHERE network=? AND pool_address=? AND timeframe='10m' ORDER BY candle_time ASC",
+          pool.network,pool.pool_address
+        ).toArray();
+        const base = rows.map(r=>({time:Number(r.candle_time),open:Number(r.open),high:Number(r.high),low:Number(r.low),close:Number(r.close),volume:Number(r.volume)}));
+        for (const interval of intervals) {
+          let candles;
+          if (interval.seconds === 300 || interval.seconds === 900) {
+            results.push({symbol:pool.symbol,network:pool.network,pool_address:pool.pool_address,timeframe:interval.label,candles:0,ready:false,reason:"Impossible à reconstruire fidèlement depuis les bougies sources de 10 minutes. Aucune collecte supplémentaire n'est lancée."});
+            continue;
+          }
+          candles = interval.seconds === 600 ? base : aggregateCandles(base,600,interval.seconds);
+          if (candles.length < 20) {
+            results.push({symbol:pool.symbol,network:pool.network,pool_address:pool.pool_address,timeframe:interval.label,candles:candles.length,ready:false,reason:"Moins de 20 bougies agrégées disponibles"});
+            continue;
+          }
+          try {
+            const result = backtestBollinger55(candles,{initialCapital:200,stake:25,feeRatePerSide:0.008,gasPerSide:gasByNetwork[pool.network]??0.25});
+            results.push({symbol:pool.symbol,network:pool.network,pool_address:pool.pool_address,timeframe:interval.label,candles:candles.length,ready:true,...result});
+          } catch(error) {
+            results.push({symbol:pool.symbol,network:pool.network,pool_address:pool.pool_address,timeframe:interval.label,ready:false,error:String(error?.message||error)});
+          }
+        }
+      }
+      return json({ok:true,mode:"historical-backtest-only",source:"DexPaprika stored 10m OHLCV aggregated locally",symbols:["DOGE","PEPE"],timeframes:intervals.map(x=>x.label),timeframe_status:{supported_from_existing_10m:["10m","20m","30m","1h","2h","4h"],unavailable_without_new_source:["5m","15m"]},live_trading:false,simulation_orders:false,results});
     }
     if (url.pathname === "/backtest" && request.method === "GET") {
       const requestedSymbol = (url.searchParams.get("symbol") || "").toUpperCase();
