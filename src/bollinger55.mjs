@@ -70,6 +70,7 @@ export function backtestBollinger55(inputCandles, options = {}) {
 
   let equity = initialCapital, peak = initialCapital, maxDrawdown = 0;
   const trades = [];
+  let openUnclosed = 0;
   let i = config.period - 1;
   while (i < candles.length - 1) {
     const signal = bollinger55Signal(candles,i,config);
@@ -97,7 +98,7 @@ export function backtestBollinger55(inputCandles, options = {}) {
         exitIndex=j; exitPrice=threshold; reason="BOLLINGER_55_NET_PROFIT"; break;
       }
     }
-    if (exitIndex === null) { i++; continue; } // leave unclosed positions out of realized P&L
+    if (exitIndex === null) { openUnclosed = 1; break; } // one unresolved position blocks overlapping entries
     const gross = side === "LONG"
       ? stake * (exitPrice/entry - 1)
       : stake * (1 - exitPrice/entry);
@@ -128,7 +129,7 @@ export function backtestBollinger55(inputCandles, options = {}) {
     average_holding_candles:trades.length?Number((trades.reduce((s,t)=>s+t.holding_candles,0)/trades.length).toFixed(2)):null,
     profit_factor:loss>0?Number((gains/loss).toFixed(3)):null,
     max_drawdown_pct:Number(maxDrawdown.toFixed(2)),
-    open_unclosed_signal_count:0,
+    open_unclosed_signal_count:openUnclosed,
     assumptions:{period:config.period,standard_deviations:config.standard_deviations,
       exit_progress:config.exit_progress,entry:"band touch on closed candle, next candle open",
       exit:"55% from entry-side band toward opposite band, only if estimated net P&L is positive",
