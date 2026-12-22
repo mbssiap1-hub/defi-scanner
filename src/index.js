@@ -1,8 +1,6 @@
-import { aggregateCandles, diagnoseAggregation, evaluateHybridSignal, backtestHybrid } from "./strategy.mjs";
+import { aggregateCandles } from "./strategy.mjs";
 import { backtestBollinger55 } from "./bollinger55.mjs";
-import { PaperState } from "./paper-state.js";
 import { DASHBOARD_HTML, DASHBOARD_MANIFEST, DASHBOARD_SW } from "./dashboard.js";
-export { PaperState } from "./paper-state.js";
 const SYMBOLS = ["DOGE","PEPE"];
 
 export default {
@@ -17,54 +15,16 @@ export default {
     if (url.pathname === "/sw.js" && request.method === "GET") {
       return new Response(DASHBOARD_SW, { headers: { "content-type":"application/javascript; charset=utf-8", "cache-control":"no-cache", "service-worker-allowed":"/" } });
     }
-    if (url.pathname === "/api/test" && request.method === "GET") {
-      return new Response(`<!doctype html><html lang="fr"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Test du moteur DeFi</title><body style="font:17px system-ui;background:#0b1220;color:#e8eef8;padding:24px"><h2>Test du moteur DeFi</h2><p>Ce test lance une collecte de prix publique, sans transaction ni portefeuille.</p><button id="run" style="padding:14px 20px;border:0;border-radius:10px;background:#50d2b0;font-weight:700">Tester la collecte maintenant</button><pre id="out" style="white-space:pre-wrap;margin-top:20px"></pre><script>document.getElementById('run').onclick=async()=>{const b=document.getElementById('run'),o=document.getElementById('out');b.disabled=true;o.textContent='Collecte en cours…';try{const r=await fetch('/api/collect',{method:'POST'});const d=await r.json();o.textContent=JSON.stringify(d,null,2);if(r.status===429)o.textContent+='\\nAttends le délai indiqué puis réessaie.';}catch(e){o.textContent='Erreur : '+e.message;}b.disabled=false;};</script></body></html>`, {headers:{"content-type":"text/html; charset=utf-8","cache-control":"no-store"}});
-    }
-    if (url.pathname === "/api/health") {
-      return json({ ok: true, service: "defi-scanner-cloud", mode: "simulation-only", schedule: "paused: Durable Objects free-tier write quota exceeded", paper_simulation_default: "disabled", storage_policy: "7-day retention" });
-    }
-    const id = env.MARKET_STATE.idFromName("global");
-    const state = env.MARKET_STATE.get(id);
-    if (url.pathname === "/api/status" && request.method === "GET") {
-      return state.fetch("https://state/status");
-    }
-    if (url.pathname === "/api/analysis" && request.method === "GET") {
-      return state.fetch("https://state/analysis");
+    if (url.pathname === "/api/health" && request.method === "GET") {
+      return json({ ok:true, service:"defi-scanner-cloud", mode:"bollinger-historical-analysis-only", symbols:SYMBOLS, collection:"disabled", live_trading:false });
     }
     if (url.pathname === "/api/bollinger55/backtest" && request.method === "GET") {
-      try { return await state.fetch("https://state/bollinger55/backtest" + url.search); } catch (error) { return json({ ok:false, error:"Bollinger backtest temporarily unavailable", detail:String(error?.message || error), mode:"historical-backtest-only", live_trading:false },503); }
+      const id = env.MARKET_STATE.idFromName("global");
+      const state = env.MARKET_STATE.get(id);
+      try { return await state.fetch("https://state/bollinger55/backtest" + url.search); }
+      catch (error) { return json({ok:false,error:"Bollinger analysis temporarily unavailable",detail:String(error?.message||error),live_trading:false},503); }
     }
-    if (url.pathname === "/api/backtest" && request.method === "GET") {
-      try { return await state.fetch("https://state/backtest" + url.search); } catch (error) { return json({ ok:false, error:"Backtest temporarily unavailable", detail:String(error?.message || error), mode:"historical-backtest-only", live_trading:false }, 503); }
-    }
-    if (url.pathname === "/api/strategy-data" && request.method === "GET") {
-      return state.fetch("https://state/strategy-data");
-    }
-    if (url.pathname === "/api/collect" && request.method === "POST") {
-      return state.fetch("https://state/collect", { method: "POST", headers: { "x-collection-source": "manual" } });
-    }
-    const paperId = env.PAPER_STATE.idFromName("global");
-    const paper = env.PAPER_STATE.get(paperId);
-    if (url.pathname === "/api/paper/status" && request.method === "GET") return paper.fetch("https://paper/status");
-    if (url.pathname === "/api/paper/start" && request.method === "POST") return paper.fetch("https://paper/start", {method:"POST"});
-    if (url.pathname === "/api/paper/stop" && request.method === "POST") return paper.fetch("https://paper/stop", {method:"POST"});
-    return json({ error: "Not found", endpoints: ["/api/health", "GET /api/status", "GET /api/paper/status", "POST /api/paper/start", "POST /api/paper/stop"] }, 404);
-  },
-  async scheduled(controller, env, ctx) {
-    // Safety gate: scheduled Durable Object writes stay disabled unless the
-    // operator explicitly sets ENABLE_SCHEDULED_COLLECTION=true in Worker vars.
-    // This prevents a five-minute Cron from exhausting the free-tier write quota.
-    if (env.ENABLE_SCHEDULED_COLLECTION !== "true") return;
-
-    const id = env.MARKET_STATE.idFromName("global");
-    ctx.waitUntil(env.MARKET_STATE.get(id).fetch("https://state/collect", {
-      method: "POST", headers: { "x-collection-source": "cron" }
-    }));
-    ctx.waitUntil(env.MARKET_STATE.get(id).fetch("https://state/collect-ohlcv", {
-      method: "POST", headers: { "x-collection-source": "cron" }
-    }));
-    const paperId = env.PAPER_STATE.idFromName("global");
-    ctx.waitUntil(env.PAPER_STATE.get(paperId).fetch("https://paper/tick", {method:"POST"}));
+    return json({error:"Not found",endpoints:["GET /api/health","GET /api/bollinger55/backtest"]},404);
   }
 };
 
