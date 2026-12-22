@@ -1,11 +1,21 @@
 import { aggregateCandles, diagnoseAggregation, evaluateHybridSignal, backtestHybrid } from "./strategy.mjs";
 import { PaperState } from "./paper-state.js";
+import { DASHBOARD_HTML, DASHBOARD_MANIFEST, DASHBOARD_SW } from "./dashboard.js";
 export { PaperState } from "./paper-state.js";
 const SYMBOLS = ["ETH","BTC","SOL","BNB","XRP","DOGE","LINK","UNI","AAVE","ONDO","ARB","OP","PEPE","SHIB","SUI","AVAX","MKR","CRV","LDO","PENDLE"];
 
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    if ((url.pathname === "/" || url.pathname === "/index.html") && request.method === "GET") {
+      return new Response(DASHBOARD_HTML, { headers: { "content-type":"text/html; charset=utf-8", "cache-control":"no-store" } });
+    }
+    if (url.pathname === "/manifest.webmanifest" && request.method === "GET") {
+      return new Response(DASHBOARD_MANIFEST, { headers: { "content-type":"application/manifest+json; charset=utf-8", "cache-control":"public, max-age=3600" } });
+    }
+    if (url.pathname === "/sw.js" && request.method === "GET") {
+      return new Response(DASHBOARD_SW, { headers: { "content-type":"application/javascript; charset=utf-8", "cache-control":"no-cache", "service-worker-allowed":"/" } });
+    }
     if (url.pathname === "/api/test" && request.method === "GET") {
       return new Response(`<!doctype html><html lang="fr"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Test du moteur DeFi</title><body style="font:17px system-ui;background:#0b1220;color:#e8eef8;padding:24px"><h2>Test du moteur DeFi</h2><p>Ce test lance une collecte de prix publique, sans transaction ni portefeuille.</p><button id="run" style="padding:14px 20px;border:0;border-radius:10px;background:#50d2b0;font-weight:700">Tester la collecte maintenant</button><pre id="out" style="white-space:pre-wrap;margin-top:20px"></pre><script>document.getElementById('run').onclick=async()=>{const b=document.getElementById('run'),o=document.getElementById('out');b.disabled=true;o.textContent='Collecte en cours…';try{const r=await fetch('/api/collect',{method:'POST'});const d=await r.json();o.textContent=JSON.stringify(d,null,2);if(r.status===429)o.textContent+='\\nAttends le délai indiqué puis réessaie.';}catch(e){o.textContent='Erreur : '+e.message;}b.disabled=false;};</script></body></html>`, {headers:{"content-type":"text/html; charset=utf-8","cache-control":"no-store"}});
     }
