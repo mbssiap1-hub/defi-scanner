@@ -136,6 +136,21 @@ export class MarketState {
   async fetch(request) {
     await this.ready;
     const url = new URL(request.url);
+    if (url.pathname === "/paper-data") {
+      const assetsResponse = await this.fetch(new Request("https://state/analysis"));
+      const analysis = await assetsResponse.json();
+      const rows = this.ctx.storage.sql.exec(
+        "SELECT network,pool_address,symbol,MAX(candle_time) AS latest FROM ohlcv_candles WHERE timeframe='10m' AND network='ethereum' AND symbol IN ('DOGE','PEPE') GROUP BY network,pool_address,symbol ORDER BY latest DESC LIMIT 20"
+      ).toArray();
+      const pools = rows.map(pool => ({
+        network:pool.network,pool_address:pool.pool_address,symbol:pool.symbol,latest:pool.latest,
+        candles:this.ctx.storage.sql.exec(
+          "SELECT candle_time,open,high,low,close,volume FROM ohlcv_candles WHERE network=? AND pool_address=? AND timeframe='10m' ORDER BY candle_time ASC",
+          pool.network,pool.pool_address
+        ).toArray()
+      }));
+      return json({ok:true,assets:analysis.assets||[],pools,generated_at:Date.now()});
+    }
     if (url.pathname === "/analysis") {
       const rows = this.ctx.storage.sql.exec(
         "SELECT * FROM snapshots ORDER BY collected_at DESC LIMIT 1000"
