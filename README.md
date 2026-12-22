@@ -1,51 +1,52 @@
 # DEFI SCANNER
-Application web statique de suivi de marchés et simulation uniquement.
 
-## Interface web
-L'interface graphique est servie directement par le Worker Cloudflare à la racine : https://defi-scanner-cloud.mbssiap1.workers.dev/ . Les routes `/api/*` sont servies par le même Worker. GitHub Pages n'est pas nécessaire pour l'interface actuelle.
-L'application peut être ajoutée à l'écran d'accueil Android depuis Chrome.
+Scanner et simulateur virtuel (paper trading) pour DOGE et PEPE, exclusivement sur Ethereum Mainnet.
+Aucun portefeuille, aucune signature, aucun ordre réel.
 
-## Limites
-Données publiques DexScreener en USD. Valorisation EUR simplifiée, sans taux FX vérifié. Frais 0,6 % par côté utilisés uniquement comme hypothèse. Gaz, slippage et impact de marché non modélisés. Les données se rafraîchissent lorsque la page est ouverte. Pas de wallet, pas de clés privées, aucun ordre réel.
+Interface : https://defi-scanner-cloud.mbssiap1.workers.dev/
 
-## État opérationnel Cloudflare
+## Architecture
 
-Le déclencheur Cron a été suspendu le 21 décembre 2026 après dépassement du quota gratuit d’écritures Durable Objects. Ne pas réactiver de collecte planifiée avant d’avoir réduit les écritures et validé les quotas. Les endpoints qui lisent les Durable Objects peuvent rester indisponibles jusqu’au rétablissement du quota.
+| Fichier | Rôle |
+|---|---|
+| `src/index.js` | Routage HTTP du Worker |
+| `src/market-state.js` | Durable Object `MarketState` : collecte et stockage des prix et bougies |
+| `src/market-data.mjs` | Fonctions pures : contrats suivis, choix du pool, lecture OHLCV, agrégation |
+| `src/paper-state.js` | Durable Object `PaperState` : compte virtuel, positions, cycles |
+| `src/bollinger55.mjs` | Bandes, cible 55 %, frais, backtest |
+| `src/dashboard.js` | Tableau de bord |
 
-## API Cloudflare en lecture seule
+`index.html`, `sw.js`, `src/strategy.mjs` (V2) et `src/geckoterminal.mjs` sont d'anciennes versions que le Worker n'utilise plus.
 
-Le Worker Cloudflare expose les routes suivantes :
-- `GET /api/health` : état du service.
-- `GET /api/status` : derniers relevés et état de la dernière collecte.
-- `GET /api/analysis` : vue consolidée par actif, avec prix, liquidité, volume et variations observées lorsque l'historique contient assez de relevés.
-- `GET /api/test` : page de test manuel de collecte.
-- `POST /api/collect` : déclenche une collecte manuelle, avec limitation de fréquence.
+## API
 
-L'endpoint `/api/analysis` est destiné à une future intégration d'analyse en lecture seule. Les étiquettes de direction sont des règles simples, non des prévisions. Les variations calculées nécessitent des relevés espacés dans le temps. Aucune route ne permet d'envoyer un ordre ou de signer une transaction.
+- `GET /api/health`, `GET /api/market/status`, `GET /api/bollinger55/backtest`, `GET /api/paper/status`
+- `POST /api/paper/start`, `/stop`, `/refresh-market`
+- `POST /api/paper/tick` : actualise le marché (au plus toutes les 5 minutes), puis exécute un cycle
 
+## Données
 
-## Protections du simulateur (mise à jour)
+- Les jetons sont identifiés par **contrat**, jamais par symbole.
+  - PEPE : `0x6982508145454ce325ddbe47a25d4ec3d2311933`
+  - DOGE : `0x35a532d376ffd9a705d0bb319532837337a398e7` (WDOGE). DOGE n'existe pas nativement sur Ethereum. Le 22/12/2026, WDOGE était le seul représentant liquide, à environ 2 % du cours du DOGE. Le jeton nommé « DOGE » (`0x4206…668f`) était mort.
+- Prix : DexScreener. Bougies 10 min : DexPaprika (secret `DEXPAPRIKA_API_KEY`, 7 jours d'historique avec le plan gratuit). Conservation : 30 jours.
+- Un créneau sans bougie est un créneau sans échange. Il n'est jamais comblé.
+- Pools de moins de 100 000 $ de liquidité refusés. Prix de plus de 20 minutes refusés à l'achat.
 
-- Le trading automatique est désactivé par défaut et doit être activé manuellement dans l'interface.
-- Les entrées automatiques sont bloquées lorsque les variations récentes signalent un mouvement extrême : variation 5 min ≥ 4 %, 1 h ≥ 8 % ou 24 h ≥ 25 % en valeur absolue.
-- Un arrêt de sécurité désactive les nouvelles entrées si la perte estimée depuis l'activation du mode automatique pour la journée atteint 4 €.
-- Les sorties de protection des positions automatiques restent actives même lorsque les nouvelles entrées sont désactivées.
-- Ces règles sont des garde-fous heuristiques, pas une preuve de rentabilité. Le portefeuille reste stocké localement dans le navigateur et les calculs dépendent des données publiques disponibles.
+## Stratégie
 
-## Limites de validation
+Bollinger 20 / 2σ sur bougies clôturées de 30m, 1h, 2h et 4h, alignées sur l'heure UTC.
 
-La stratégie `src/strategy.mjs` est appelée par le Worker Cloudflare pour le backtesting historique. L'interface `index.html` possède une section de consultation des résultats et un champ pour configurer l'URL HTTPS du Worker. La connexion doit être vérifiée depuis le navigateur. Les garde-fous du simulateur ne remplacent pas un backtest complet avec historiques OHLCV fiables, frais réellement configurés par réseau, slippage et tests hors échantillon. Aucune utilisation avec des fonds réels n'est prévue à ce stade.
+- Achat au prix du marché si la dernière bougie clôturée touche la bande basse, sauf si le prix a déjà dépassé la cible.
+- Vente à 55 % du couloir de la bougie **précédente**, uniquement si le résultat net est positif. Pas de stop-loss.
+- Capital 200 €, mise 25 €, 4 positions maximum, frais 0,8 % + 3 € de gaz par côté.
 
+**Limite connue :** avec une mise de 25 €, les frais imposent une hausse d'environ 25,8 % pour qu'une position puisse se clôturer. Aucune rentabilité n'est démontrée.
 
-## Données historiques OHLCV
+## Quotas
 
-Le module `src/geckoterminal.mjs` ajoute un adaptateur en lecture seule vers l'API publique GeckoTerminal v2. Il récupère les bougies 5 minutes d'un pool DEX, écarte la bougie 5 minutes encore ouverte, puis agrège les données en bougies 10 minutes pour le moteur `src/strategy.mjs`. Les réseaux actuellement mappés sont Ethereum, Solana, Base, Arbitrum, Optimism, Polygon, BNB Chain et Avalanche.
+Le plan gratuit autorise 100 000 lignes écrites par jour. Une bougie en coûte 2. Le dépassement du 21/12/2026 venait de la réécriture complète de l'historique à chaque passage. La collecte est maintenant incrémentale. Aucun cron n'est actif.
 
-L'API publique GeckoTerminal est en bêta, ses limites d'appels peuvent varier et la documentation indique un plafond d'environ 10 appels par minute selon la charge. L'adaptateur doit donc être appelé à la demande, avec cache et limitation de fréquence, et non une fois par token à chaque rafraîchissement du scanner. Voir https://api.geckoterminal.com/docs/index.html.
+## Tests
 
-Le backtest hybride demande au moins 150 bougies 10 minutes pour disposer de l'historique nécessaire aux indicateurs 30 minutes. Les résultats restent une simulation : les frais, le slippage et le gaz doivent être configurés selon le réseau et le pool. L'adaptateur GeckoTerminal reste indépendant du collecteur DexPaprika déjà utilisé par le Worker. Il n'est pas appelé automatiquement par le backtest. Aucun de ces modules ne déclenche d'ordre.
-
-
-## Interface de backtesting
-
-La page affiche une section « Backtesting historique ». Si le Worker n'est pas servi sur le même domaine que la page, renseigner son URL HTTPS `workers.dev` dans « Connexion au Worker Cloudflare », puis utiliser « Enregistrer et tester ». La vérification appelle `GET /api/health`. Le bouton « Lancer le test » appelle ensuite `GET /api/backtest`. L'URL est conservée dans le stockage local du navigateur. Sur GitHub Pages, l'URL du Worker doit donc être renseignée, car `/api/backtest` n'est pas automatiquement routé vers Cloudflare.
+`node --test tests/*.test.mjs` (Node 22.13 ou plus récent)

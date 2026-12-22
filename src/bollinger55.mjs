@@ -97,7 +97,7 @@ export function backtestBollinger55(inputCandles, options = {}) {
   let equity = initialCapital, peak = initialCapital, maxDrawdown = 0;
   const trades = [];
   let openUnclosed = 0, entrySignals = 0, positionsOpened = 0;
-  let insufficientCapitalSignals = 0, ambiguousCandles = 0;
+  let missedEntries = 0, insufficientCapitalSignals = 0, ambiguousCandles = 0;
   let unclosedPosition = null;
   let i = config.period - 1;
   while (i < candles.length - 1) {
@@ -108,6 +108,8 @@ export function backtestBollinger55(inputCandles, options = {}) {
     const entryIndex = i + 1;
     const entry = candles[entryIndex].open;
     const side = "LONG";
+    // The rebound already happened: the exit target is not above the entry any more.
+    if (entry >= bollinger55ExitPrice(side, signal.bands.lower, signal.bands.upper, config.exit_progress)) { missedEntries++; i++; continue; }
     const entryFee = stake * feeRate + gasPerSide;
     if (equity < stake + entryFee) { insufficientCapitalSignals++; break; }
     positionsOpened++;
@@ -161,6 +163,7 @@ export function backtestBollinger55(inputCandles, options = {}) {
     closed_trades:trades.length,
     open_unclosed_signal_count:openUnclosed,
     unclosed_position:unclosedPosition,
+    missed_entries:missedEntries,
     insufficient_capital_signals:insufficientCapitalSignals,
     ambiguous_candles_skipped:ambiguousCandles,
     assumptions:{period:config.period,standard_deviations:config.standard_deviations,

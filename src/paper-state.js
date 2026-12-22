@@ -165,6 +165,7 @@ export class PaperState {
         d.signals_detected++; summary.signals++;
         const entryFee = STAKE * FEE_RATE + GAS_PER_SIDE;
         const refusal = held.has(key) ? "Position déjà ouverte sur cette période"
+          : price.usd >= bollinger55ExitPrice("LONG", bands.lower, bands.upper) ? "Rebond déjà passé : prix au-dessus de la cible de sortie"
           : signals[key] === lastBar.time ? "Signal déjà utilisé pour un achat"
           : open.length + d.opened >= MAX_POSITIONS ? "Limite de 4 positions atteinte"
           : cash < STAKE + entryFee ? "Solde insuffisant pour la mise et les frais" : null;

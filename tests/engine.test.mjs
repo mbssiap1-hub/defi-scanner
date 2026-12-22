@@ -42,6 +42,14 @@ test("lower-band contact buys once, with coherent cash, and never twice on one s
   assert.ok(Math.abs(r.cash + spent - 200) < 1e-9);
   assert.equal((await call("tick")).opened, 0);
 });
+test("a signal is refused once the price is already above the exit target", async t => {
+  const { call } = await setup(t, [pool(series(T0 - 300, 24 * 25), T0, 0.98 * 1.05)]);
+  await call("start");
+  const r = await call("tick");
+  assert.ok(r.diagnostics.signals_detected >= 1);
+  assert.equal(r.opened, 0);
+  assert.ok(r.diagnostics.decisions.some(d => /Rebond déjà passé/.test(d.reason)));
+});
 test("old candles produce no signal even with a fresh price", async t => {
   const { call } = await setup(t, [pool(series(T0 - 300 - 40 * HOUR, 24 * 25), T0)]);
   await call("start");
