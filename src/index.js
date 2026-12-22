@@ -340,7 +340,9 @@ export class MarketState {
           ? Math.max(initialStart, Number(latestCandle) + 10 * 60)
           : initialStart;
         const missingIntervals = Math.max(1, Math.ceil((nowSeconds - startSeconds) / (10 * 60)));
-        const requestLimit = Math.min(1000, missingIntervals + 2);
+        // Bootstrap history in bounded batches to avoid a single request writing up to 1,000 rows.
+        // Repeated on-demand runs advance the cursor until the 150-candle strategy minimum is met.
+        const requestLimit = Math.min(100, missingIntervals + 2);
         const endpoint = "https://api.dexpaprika.com/networks/" +
           encodeURIComponent(network) + "/pools/" + encodeURIComponent(chosen.pair_address) +
           "/ohlcv?start=" + encodeURIComponent(String(startSeconds)) +
