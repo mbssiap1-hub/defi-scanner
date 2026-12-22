@@ -160,7 +160,7 @@ test("the migration keeps old positions and their original 55% target", async t 
   ctx.db.exec("CREATE TABLE paper_account_v2 (id INTEGER PRIMARY KEY, cash REAL, enabled INTEGER, created_at INTEGER, updated_at INTEGER)");
   ctx.db.exec("CREATE TABLE paper_positions_v2 (id TEXT PRIMARY KEY, symbol TEXT, network TEXT, pool_address TEXT, timeframe TEXT, stake REAL, entry_price REAL, entry_fee REAL, opened_at INTEGER, entry_candle_time INTEGER)");
   ctx.db.exec("CREATE TABLE paper_trades_v2 (id TEXT PRIMARY KEY, symbol TEXT, network TEXT, pool_address TEXT, timeframe TEXT, stake REAL, entry_price REAL, exit_price REAL, entry_fee REAL, exit_fee REAL, pnl REAL, reason TEXT, opened_at INTEGER, closed_at INTEGER)");
-  ctx.db.exec(`INSERT INTO paper_account_v2 VALUES (1,171.8,1,0,0); INSERT INTO paper_positions_v2 VALUES ('old','PEPE','ethereum','${POOL}','2h',25,1,3.2,${T0 * 1000},0)`);
+  ctx.db.exec(`INSERT INTO paper_account_v2 VALUES (1,171.8,1,0,0); INSERT INTO paper_positions_v2 VALUES ('old','PEPE','ethereum','${POOL}','4h',25,1,3.2,${T0 * 1000},0)`);
   ctx.kv.set("paper_bollinger_v1", true);
   const state = new PaperState(ctx, { MARKET_STATE: namespace(market) });
   await new Promise(r => setImmediate(r));
@@ -176,4 +176,13 @@ test("a scheduled run on a stopped simulation collects nothing", async () => {
   const stub = (name, body) => ({ idFromName: n => n, get: () => ({ fetch: async url => { paths.push(name + new URL(url).pathname); return Response.json(body); } }) });
   await worker.scheduled({}, { PAPER_STATE: stub("paper", { ok: true, enabled: false, tick: "disabled" }), MARKET_STATE: stub("market", {}) });
   assert.deepEqual(paths, ["paper/status", "paper/tick"]);
+});
+
+test("a signal older than one hour is refused", async t => {
+  const { call } = await setup(t, [pool(series(T0 - 300, 24 * 25), T0 + 4000)]);
+  at(t, T0 + 4000);
+  await call("start");
+  const r = await call("tick");
+  assert.equal(r.opened, 0);
+  assert.ok(r.diagnostics.decisions.some(d => /Signal trop ancien/.test(d.reason)), JSON.stringify(r.diagnostics.decisions));
 });

@@ -9,6 +9,7 @@ const RULES = STRATEGIES[ACTIVE.strategy];
 const ENTRY_TIMEFRAMES = TIMEFRAMES.filter(tf => ACTIVE.timeframes.includes(tf.label));
 const rulesOf = position => STRATEGIES[position.strategy || LEGACY_STRATEGY];
 const FEE_RATE = 0.008;
+const MAX_ENTRY_DELAY = 3600; // seconds after the candle close, longest delay backtested
 const MAX_PRICE_GAP = 0.10; // price vs last recent candle, guards against mismatched sources
 
 export class PaperState {
@@ -145,7 +146,8 @@ export class PaperState {
       d.decisions.push({ ...label, decision: "HOLD", reason: "Cible de sortie rentable non atteinte" });
     }
 
-    const open = this.positions();
+    // Positions bought with earlier rules must not block the current strategy.
+    const open = this.positions().filter(p => p.strategy === ACTIVE.strategy);
     const held = new Set(open.map(p => p.pool_address + ":" + p.timeframe));
     for (const pool of data.pools) {
       const { symbol, pool_address: address, price } = pool, summary = d.by_symbol[symbol];
@@ -182,10 +184,11 @@ export class PaperState {
         const entryFee = STAKE * FEE_RATE + gasPerSide;
         const target = bollinger55ExitPrice("LONG", bands.lower, bands.upper, RULES.exit_progress);
         const refusal = held.has(key) ? "Position déjà ouverte sur cette période"
+          : nowSeconds - (lastBar.time + tf.seconds) > MAX_ENTRY_DELAY ? "Signal trop ancien : bougie clôturée depuis plus d'une heure"
           : price.usd >= target ? "Rebond déjà passé : prix au-dessus de la cible de sortie"
           : signals[key] === lastBar.time ? "Signal déjà utilisé pour un achat"
           : netResult({ stake: STAKE, entryPrice: price.usd, entryFee, exitPrice: target, feeRate: FEE_RATE, gasPerSide }).net <= 0 ? "Cible trop proche pour couvrir les frais"
-          : open.filter(p => p.strategy === ACTIVE.strategy).length + d.opened >= MAX_POSITIONS ? `Limite de ${MAX_POSITIONS} position atteinte`
+          : open.length + d.opened >= MAX_POSITIONS ? `Limite de ${MAX_POSITIONS} position atteinte`
           : cash < STAKE + entryFee ? "Solde insuffisant pour la mise et les frais" : null;
         if (refusal) { d.skipped++; decide("REJECTED", refusal, levels); continue; }
         cash -= STAKE + entryFee;

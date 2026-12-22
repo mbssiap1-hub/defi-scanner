@@ -38,7 +38,7 @@ Interface : https://defi-scanner-cloud.mbssiap1.workers.dev/
 
 Bollinger 20 / **2,5σ** sur bougies clôturées de **4 h**, alignées sur l'heure UTC.
 
-- Achat au prix du marché si la dernière bougie touche la bande basse, sauf si le prix a dépassé la cible ou si la cible ne couvre pas les frais.
+- Achat au prix du marché, dans l'heure qui suit la clôture, si la dernière bougie touche la bande basse, sauf si le prix a dépassé la cible ou si la cible ne couvre pas les frais.
 - Vente à la **bande haute** de la bougie précédente, uniquement si le résultat net est positif. Pas de stop-loss.
 - Capital 200 €, mise **100 €**, 1 position. Frais 0,8 % + gaz mesuré par côté (plancher 0,30 €, 1 € par défaut sans mesure récente).
 - Les positions ouvertes avant ce changement gardent leurs règles d'origine (2σ, 55 %).
