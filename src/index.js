@@ -70,7 +70,8 @@ export class MarketState {
     this.env = env;
     // SQLite schema is initialized once per Durable Object, not on every wake-up.
     this.ready = ctx.blockConcurrencyWhile(async () => {
-      if (await ctx.storage.get("market_schema_v1")) return;
+      try {
+        if (await ctx.storage.get("market_schema_v1")) return;
         ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS snapshots (
           id INTEGER PRIMARY KEY AUTOINCREMENT,
           collected_at INTEGER NOT NULL,
@@ -115,7 +116,15 @@ export class MarketState {
           error_count INTEGER NOT NULL,
           errors TEXT NOT NULL
         )`);
-      await ctx.storage.put("market_schema_v1", true);
+        await ctx.storage.put("market_schema_v1", true);
+      } catch (error) {
+        // If the Free-tier write quota is exhausted, keep existing SQLite data
+        // readable. Read-only endpoints such as backtesting can still work when
+        // the schema was already initialized; writes remain blocked by Cloudflare.
+        if (!String(error?.message || error).includes("Exceeded allowed rows written in Durable Objects free tier")) {
+          throw error;
+        }
+      }
     });
   }
   async fetch(request) {
