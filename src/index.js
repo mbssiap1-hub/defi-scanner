@@ -20,6 +20,18 @@ export default {
     if (url.pathname === "/api/health" && request.method === "GET") {
       return json({ ok:true, service:"defi-scanner-cloud", mode:"ethereum-execution-preparation", symbols:SYMBOLS, collection:"disabled", live_trading:false });
     }
+    if (url.pathname === "/api/paper/refresh-market" && request.method === "POST") {
+      const id = env.MARKET_STATE.idFromName("global");
+      const market = env.MARKET_STATE.get(id);
+      const priceResponse = await market.fetch("https://state/collect", {method:"POST",headers:{"x-collection-source":"paper-refresh"}});
+      const priceData = await priceResponse.json();
+      let ohlcvData = null;
+      if (priceResponse.ok && priceData.ok) {
+        const candleResponse = await market.fetch("https://state/collect-ohlcv", {method:"POST",headers:{"x-collection-source":"paper-refresh"}});
+        ohlcvData = await candleResponse.json();
+      }
+      return json({ok:true,prices:priceData,ohlcv:ohlcvData,note:"Actualisation limitée par les protections anti-quota des collecteurs."});
+    }
     if (url.pathname.startsWith("/api/paper/")) {
       const action = url.pathname.slice("/api/paper".length);
       if (!["/status","/start","/stop","/tick"].includes(action)) return json({ok:false,error:"Not found"},404);
@@ -391,7 +403,7 @@ export class MarketState {
         ethereum:"ethereum", solana:"solana", base:"base", arbitrum:"arbitrum",
         bsc:"bsc", polygon:"polygon", avalanche:"avalanche", optimism:"optimism", sui:"sui"
       };
-      const candidates = latestPools.filter(x => networkMap[x.chain_id] && x.pair_address);
+      const candidates = latestPools.filter(x => x.chain_id === "ethereum" && networkMap[x.chain_id] && x.pair_address && ["DOGE","PEPE"].includes(String(x.symbol).toUpperCase()));
       if (!candidates.length) {
         this.ctx.storage.sql.exec("INSERT INTO ohlcv_runs VALUES (?,?,?,?,?,?,?)",
           now, "cron", null, null, null, 0, "Aucun pool avec réseau DexPaprika pris en charge");
@@ -541,7 +553,7 @@ export class MarketState {
           // requested asset. This prevents a broad search result for ETH, BTC,
           // etc. from silently selecting an unrelated token pair.
           const pairs = (data.pairs || []).filter(p =>
-            p.priceUsd && p.chainId && p.pairAddress &&
+            p.priceUsd && p.chainId === "ethereum" && p.pairAddress &&
             String(p.baseToken?.symbol || "").toUpperCase() === symbol
           );
           pairs.sort((a,b) => Number(b.liquidity?.usd || 0) - Number(a.liquidity?.usd || 0));
