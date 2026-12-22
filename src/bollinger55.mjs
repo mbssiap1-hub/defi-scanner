@@ -44,7 +44,7 @@ export function bollinger55Signal(candles, index, config = BOLLINGER_55_CONFIG) 
   const upperTouch = candle.high >= bands.upper;
   // A single OHLC candle touching both bands does not reveal which came first.
   if (lowerTouch && upperTouch) return { ready:true, signal:"AMBIGUOUS_BOTH_BANDS", bands };
-  return { ready:true, signal:lowerTouch ? "BUY_LONG" : upperTouch ? "SELL_SHORT" : "NONE", bands };
+  return { ready:true, signal:lowerTouch ? "BUY_LONG" : "NONE", bands };
 }
 
 export function bollinger55ExitPrice(side, lower, upper, progress = 0.55) {
@@ -74,10 +74,10 @@ export function backtestBollinger55(inputCandles, options = {}) {
   let i = config.period - 1;
   while (i < candles.length - 1) {
     const signal = bollinger55Signal(candles,i,config);
-    if (!signal.ready || !["BUY_LONG","SELL_SHORT"].includes(signal.signal)) { i++; continue; }
+    if (!signal.ready || signal.signal !== "BUY_LONG") { i++; continue; }
     const entryIndex = i + 1;
     const entry = candles[entryIndex].open;
-    const side = signal.signal === "BUY_LONG" ? "LONG" : "SHORT";
+    const side = "LONG";
     const entryFee = stake * feeRate + gasPerSide;
     if (equity < stake + entryFee) break;
 
@@ -135,7 +135,7 @@ export function backtestBollinger55(inputCandles, options = {}) {
       exit:"55% from entry-side band toward opposite band, only if estimated net P&L is positive",
       fee_rate_per_side_pct:feeRate*100,gas_per_side:gasPerSide,
       max_holding_candles:maxHolding||null,ambiguous_candle:"skip if both bands touched",
-      short:"simulated mathematical short, not spot-token sale"},
+      execution:"long-only spot simulation, no short selling"},
     trade_log:trades
   };
 }
