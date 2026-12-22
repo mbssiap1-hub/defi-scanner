@@ -31,7 +31,7 @@ test("OHLCV parsing drops invalid, duplicate and unsettled candles", () => {
 });
 test("aggregation is clock-aligned, tolerates quiet slots and never fills them", () => {
   const out = aggregateAligned([bar(600, 1), bar(1200, 2), bar(1800, 3), bar(3600, 4), bar(4200, 5)], 1800, 5520);
-  assert.deepEqual(out.map(c => [c.time, c.open, c.close, c.slots]), [[0, 1, 2, 2], [3600, 4, 5, 2]]);
+  assert.deepEqual(out.map(c => [c.time, c.open, c.close, c.slots]), [[0, 1, 2, 2], [1800, 3, 3, 1], [3600, 4, 5, 2]]);
 });
 test("a bucket is excluded until its data was really fetched", () => {
   const c = [bar(0), bar(600), bar(1200)];

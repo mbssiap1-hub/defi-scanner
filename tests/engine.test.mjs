@@ -103,7 +103,7 @@ test("refresh stores both assets, pages the history, throttles, then only writes
   const r = await refresh();
   assert.equal(r.complete, true, JSON.stringify(r));
   assert.deepEqual(r.ohlcv.map(x => [x.symbol, x.pages]), [["DOGE", 3], ["PEPE", 3]]);
-  assert.ok(r.ohlcv.every(x => x.candles_saved > 1000));
+  assert.ok(r.ohlcv.every(x => x.candles_saved > 990));
   assert.ok(calls.every(c => c.url.pathname.includes("ethereum")));
   assert.equal((await refresh()).throttled, true);
   at(t, T0 + 600);

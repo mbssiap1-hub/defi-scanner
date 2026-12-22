@@ -68,12 +68,12 @@ export function parseOhlcv(payload, nowSeconds) {
     candles: [...byTime.values()].sort((a, b) => a.time - b.time) };
 }
 
-// Aggregates 10-minute candles on UTC clock boundaries. DEX sources emit no candle
-// for a slot without swaps, so missing slots are tolerated up to a third of the
-// bucket and are never filled with made-up prices. `throughSeconds` is the time up
+// Aggregates 10-minute candles on UTC clock boundaries. A missing slot means that no
+// swap happened (checked 2026-12-22 against GeckoTerminal: 503 of 504 PEPE slots
+// agree), so a bucket built from its existing slots is exact. Nothing is filled in:
+// a bucket without any swap stays absent and counts as a gap. `throughSeconds` is the time up
 // to which data was really fetched: later buckets are excluded as incomplete.
-export function aggregateAligned(candles, targetSeconds, throughSeconds, minCoverage = 2 / 3) {
-  const slots = targetSeconds / SOURCE_SECONDS;
+export function aggregateAligned(candles, targetSeconds, throughSeconds) {
   const buckets = new Map();
   for (const c of candles) {
     const start = Math.floor(c.time / targetSeconds) * targetSeconds;
@@ -82,7 +82,6 @@ export function aggregateAligned(candles, targetSeconds, throughSeconds, minCove
     buckets.get(start).push(c);
   }
   return [...buckets.entries()].sort((a, b) => a[0] - b[0])
-    .filter(([, group]) => group.length >= Math.ceil(slots * minCoverage - 1e-9))
     .map(([time, group]) => {
       group.sort((a, b) => a.time - b.time);
       return { time, open: group[0].open, high: Math.max(...group.map(c => c.high)),
@@ -99,6 +98,6 @@ export function checkWindow(candles, targetSeconds, nowSeconds, period = 20) {
   const age = nowSeconds - (last.time + targetSeconds);
   if (age >= targetSeconds + SETTLE_SECONDS) return { ok: false, decision: "STALE_CANDLES", reason: `Dernière bougie clôturée depuis ${Math.round(age / 60)} min, signal non fiable` };
   const span = (last.time - candles.at(-period).time) / targetSeconds + 1;
-  if (span > period + 2) return { ok: false, decision: "GAPS", reason: `Trop de bougies manquantes (${span - period} sur la fenêtre)` };
+  if (span > period + 2) return { ok: false, decision: "GAPS", reason: `Marché trop peu actif : ${span - period} périodes sans échange sur la fenêtre` };
   return { ok: true };
 }

@@ -5,7 +5,7 @@ import { NETWORK, SOURCE_SECONDS, SYMBOLS, TIMEFRAMES, TOKENS, PRICE_MAX_AGE_MS,
 import { backtestBollinger55 } from "./bollinger55.mjs";
 
 const DAY = 24 * 60 * 60;
-const HISTORY_SECONDS = 7 * DAY;      // imported for a new pool
+const HISTORY_SECONDS = 7 * DAY - 3600; // the free DexPaprika plan refuses anything older than 7 days
 const RETENTION_SECONDS = 30 * DAY;   // kept in storage
 const REFRESH_INTERVAL_MS = 5 * 60 * 1000;
 const PAGE_LIMIT = 366;               // DexPaprika maximum per request
