@@ -7,14 +7,15 @@ const pair = (address, token, liquidity, chainId = "ethereum") =>
 const bar = (time, p = 1) => ({ time, open: p, high: p + 0.1, low: p - 0.1, close: p, volume: 1 });
 
 test("pool selection ignores look-alike tokens and other networks", () => {
-  const pairs = [pair("0xfake", "0xbad", 9e9), pair("0xsol", TOKENS.PEPE, 9e9, "solana"), pair("0xgood", TOKENS.PEPE.toUpperCase().replace("0X", "0x"), 100)];
+  const pairs = [pair("0xfake", "0xbad", 9e9), pair("0xsol", TOKENS.PEPE, 9e9, "solana"), pair("0xgood", TOKENS.PEPE.toUpperCase().replace("0X", "0x"), 2e5)];
   assert.equal(selectPool(pairs, "PEPE").pairAddress, "0xgood");
   assert.equal(selectPool(pairs.slice(0, 2), "PEPE"), null);
+  assert.equal(selectPool([pair("0xdust", TOKENS.PEPE, 518)], "PEPE"), null, "illiquid pools are refused");
 });
 test("the followed pool is kept until a much more liquid one exists", () => {
-  const pairs = [pair("0xA", TOKENS.PEPE, 100), pair("0xB", TOKENS.PEPE, 60)];
+  const pairs = [pair("0xA", TOKENS.PEPE, 1e6), pair("0xB", TOKENS.PEPE, 6e5)];
   assert.equal(selectPool(pairs, "PEPE", "0xb").pairAddress, "0xB");
-  pairs[1].liquidity.usd = 40;
+  pairs[1].liquidity.usd = 4e5;
   assert.equal(selectPool(pairs, "PEPE", "0xb").pairAddress, "0xA");
 });
 test("timestamps accept seconds, milliseconds, strings and ISO dates", () => {

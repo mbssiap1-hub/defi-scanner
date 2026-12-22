@@ -12,12 +12,14 @@ export const TIMEFRAMES = Object.freeze([
 ]);
 
 // Anyone can deploy a token called "DOGE" or "PEPE", so tokens are identified by
-// contract, never by symbol. DOGE has no native Ethereum version: this contract is
-// an ERC-20 representation, not the coin of the Dogecoin blockchain.
+// contract, never by symbol. DOGE has no native Ethereum version. On 2026-12-22 the
+// contract named "DOGE / Dogecoin" (0x4206...668f) was dead (price ~1e-26 USD, 518 USD
+// of liquidity). WDOGE below was the only liquid one and tracked DOGE within ~2%.
 export const TOKENS = Object.freeze({
-  DOGE: "0x4206931337dc273a630d328da6441786bfad668f",
+  DOGE: "0x35a532d376ffd9a705d0bb319532837337a398e7",
   PEPE: "0x6982508145454ce325ddbe47a25d4ec3d2311933"
 });
+export const MIN_LIQUIDITY_USD = 100000;
 export const SYMBOLS = Object.freeze(Object.keys(TOKENS));
 
 const sameAddress = (a, b) => String(a || "").toLowerCase() === String(b || "").toLowerCase();
@@ -27,7 +29,7 @@ const sameAddress = (a, b) => String(a || "").toLowerCase() === String(b || "").
 export function selectPool(pairs, symbol, currentPool = null) {
   const valid = (Array.isArray(pairs) ? pairs : []).filter(p =>
     p?.chainId === NETWORK && p.pairAddress && Number(p.priceUsd) > 0 &&
-    sameAddress(p.baseToken?.address, TOKENS[symbol])
+    sameAddress(p.baseToken?.address, TOKENS[symbol]) && Number(p.liquidity?.usd || 0) >= MIN_LIQUIDITY_USD
   ).sort((a, b) => Number(b.liquidity?.usd || 0) - Number(a.liquidity?.usd || 0));
   if (!valid.length) return null;
   const current = currentPool && valid.find(p => sameAddress(p.pairAddress, currentPool));

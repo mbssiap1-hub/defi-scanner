@@ -1,6 +1,6 @@
 // Durable Object that stores real market data: DexScreener prices and DexPaprika
 // 10-minute candles, for DOGE and PEPE on Ethereum only.
-import { NETWORK, SOURCE_SECONDS, SYMBOLS, TIMEFRAMES, TOKENS, PRICE_MAX_AGE_MS,
+import { NETWORK, SOURCE_SECONDS, SYMBOLS, TIMEFRAMES, TOKENS, PRICE_MAX_AGE_MS, MIN_LIQUIDITY_USD,
   selectPool, parseOhlcv, aggregateAligned } from "./market-data.mjs";
 import { backtestBollinger55 } from "./bollinger55.mjs";
 
@@ -118,7 +118,7 @@ export class MarketState {
       const pairs = await response.json();
       const pair = selectPool(pairs, symbol, this.latestSnapshot(symbol)?.pair_address);
       result.pairs_received = Array.isArray(pairs) ? pairs.length : 0;
-      if (!pair) throw new Error("Aucun pool Ethereum pour le contrat officiel suivi");
+      if (!pair) throw new Error(`Aucun pool Ethereum avec au moins ${MIN_LIQUIDITY_USD} $ de liquidité`);
       this.write(
         "INSERT INTO snapshots (collected_at,symbol,chain_id,pair_address,price_usd,liquidity_usd,volume_24h,change_5m,change_1h,change_24h) VALUES (?,?,?,?,?,?,?,?,?,?)",
         now, symbol, NETWORK, pair.pairAddress, Number(pair.priceUsd), Number(pair.liquidity?.usd || 0),
@@ -225,14 +225,15 @@ export class MarketState {
           volume_24h_usd: snapshot?.volume_24h ?? null, fetched_through: fetched, candles });
       }
     }
-    return { ok: true, network: NETWORK, generated_at: Date.now(), pools };
+    const missing = SYMBOLS.filter(s => !pools.some(p => p.symbol === s && p.followed));
+    return { ok: true, network: NETWORK, generated_at: Date.now(), pools, missing };
   }
 
   async marketStatus() {
     const now = Date.now();
-    const { pools } = await this.marketData(0);
+    const { pools, missing } = await this.marketData(0);
     const age = ms => ms ? Math.round((now - ms) / 60000) : null;
-    return { ok: true, network: NETWORK, generated_at: now,
+    return { ok: true, network: NETWORK, generated_at: now, missing,
       last_refresh: Number(await this.ctx.storage.get("market_last_refresh") || 0) || null,
       pools: pools.map(({ candles, ...pool }) => ({ ...pool, price_age_minutes: age(pool.price?.at),
         candles_10m: candles.length, first_candle: candles[0]?.time ?? null, last_candle: candles.at(-1)?.time ?? null,

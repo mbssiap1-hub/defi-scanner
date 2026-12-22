@@ -176,6 +176,10 @@ export class PaperState {
         decide("VIRTUAL_BUY", "Contact avec la bande basse", { ...levels, entry_price: price.usd });
       }
     }
+    for (const symbol of data.missing || []) {
+      d.skipped++;
+      d.decisions.push({ symbol, decision: "NO_POOL", reason: "Aucun pool Ethereum liquide connu pour cet actif" });
+    }
     if (d.opened || d.closed) this.sql.exec("UPDATE paper_account_v2 SET cash=?,updated_at=? WHERE id=1", cash, now);
     if (d.opened) this.ctx.storage.put("paper_last_signals", signals);
     Object.assign(d, { evaluated_at: now, duration_ms: Date.now() - started });

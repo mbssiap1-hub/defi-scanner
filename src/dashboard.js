@@ -20,7 +20,7 @@ footer{text-align:center;color:#8496ae;font-size:12px}
 <h2>Compte virtuel</h2><div id="status" class="card muted">Chargement du compte virtuel…</div>
 <div id="market"></div><div id="positions"></div><div id="trades"></div><div id="diagnostics"></div>
 <div class="card"><b>Règles de simulation</b><div class="line"><span>Mise / positions max.</span><b>25 € / 4</b></div><div class="line"><span>Frais par côté</span><b>0,8 % + 3 € de gaz</b></div><div class="line"><span>Hausse nécessaire pour couvrir les frais</span><b id="move">–</b></div></div>
-<p class="muted">Cycles manuels, aucun ordre réel. Le « DOGE » suivi est un jeton ERC-20 sur Ethereum, pas la monnaie native de la blockchain Dogecoin.</p>
+<p class="muted">Cycles manuels, aucun ordre réel. DOGE est suivi via WDOGE, un jeton ERC-20 sur Ethereum : ce n’est pas la monnaie native de la blockchain Dogecoin et son prix peut s’en écarter.</p>
 </main><footer>DEFI SCANNER V9 · AUCUN PORTEFEUILLE CONNECTÉ</footer>
 <script>
 const $=id=>document.getElementById(id);
@@ -69,7 +69,7 @@ function renderMarket(m){
  $('market').innerHTML=section('Données de marché',m.pools.filter(p=>p.followed||p.candles_10m).map(p=>{
   const fresh=p.price&&p.price_age_minutes<=20;
   return card(p.symbol+(p.followed?'':' · ancien pool'),line('Prix',px(p.price&&p.price.usd))+line('Âge du prix',age(p.price&&p.price.at),fresh?'ok':'warn')+line('Source du prix',p.price?p.price.source:'–')+line('Liquidité / volume 24 h',usd(p.liquidity_usd)+' / '+usd(p.volume_24h_usd))+line('Bougies 10 min',p.candles_10m)+line('Dernière bougie',p.last_candle?age((p.last_candle+600)*1000):'aucune')+line('Bougies 30m / 1h / 2h / 4h',Object.values(p.aggregated).join(' / '))+'<div class="muted">Pool '+esc(p.pool_address)+'</div>');
- }),'Aucune donnée. Appuyez sur « Actualiser le marché ».');
+ }).concat((m.missing||[]).map(s=>'<div class="card warn">'+esc(s)+' : aucun pool Ethereum liquide connu.</div>')),'Aucune donnée. Appuyez sur « Actualiser le marché ».');
 }
 async function loadMarket(){
  try{renderMarket(await api('/api/market/status','GET',20000))}
