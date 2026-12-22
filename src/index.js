@@ -3,12 +3,16 @@ import { SYMBOLS } from "./market-data.mjs";
 import { json } from "./market-state.js";
 export { MarketState } from "./market-state.js";
 export { PaperState } from "./paper-state.js";
+export { TrendState } from "./trend-state.js";
 
-const ENDPOINTS = ["GET /api/health", "GET /api/market/status", "GET /api/bollinger55/backtest", "GET /api/ethereum/status",
+const ENDPOINTS = ["GET /api/bot/status", "POST /api/bot/start", "POST /api/bot/stop", "POST /api/bot/cycle",
+  "GET /api/health", "GET /api/market/status", "GET /api/bollinger55/backtest", "GET /api/ethereum/status",
   "GET /api/paper/status", "POST /api/paper/start", "POST /api/paper/stop", "POST /api/paper/tick", "POST /api/paper/refresh-market"];
 
 const market = env => env.MARKET_STATE.get(env.MARKET_STATE.idFromName("global"));
 const paper = env => env.PAPER_STATE.get(env.PAPER_STATE.idFromName("ethereum-bollinger-paper"));
+
+const bot = env => env.TREND_STATE.get(env.TREND_STATE.idFromName("trend-btc-eth"));
 
 async function refreshMarket(env, source) {
   const response = await market(env).fetch("https://state/refresh", { method: "POST", headers: { "x-collection-source": source } });
@@ -26,9 +30,10 @@ async function runCycle(env, source) {
 }
 
 export default {
+  // Hourly: the bot decides once per UTC day; the other runs retry a failure or update the value.
   async scheduled(event, env) {
-    const response = await runCycle(env, "cron"), r = await response.json();
-    console.log(JSON.stringify({ cycle: r.tick || "error", error: r.error, opened: r.opened, closed: r.closed, rows_written: r.market_refresh?.rows_written }));
+    const response = await bot(env).fetch("https://bot/cycle", { method: "POST" }), r = await response.json();
+    console.log(JSON.stringify({ bot: r.cycle || "error", error: r.error, trades: r.trades, equity: r.equity }));
     if (!response.ok) throw new Error("Cycle automatique en échec : " + r.error);
   },
   async fetch(request, env) {
@@ -47,7 +52,7 @@ async function route(request, env) {
       if (page) return new Response(page, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
       if (path === "/manifest.webmanifest") return new Response(DASHBOARD_MANIFEST, { headers: { "content-type": "application/manifest+json; charset=utf-8", "cache-control": "public, max-age=3600" } });
       if (path === "/sw.js") return new Response(DASHBOARD_SW, { headers: { "content-type": "application/javascript; charset=utf-8", "cache-control": "no-cache", "service-worker-allowed": "/" } });
-      if (path === "/api/health") return json({ ok: true, service: "defi-scanner-cloud", mode: "paper-trading", network: "ethereum-mainnet", symbols: SYMBOLS, collection: "every-30-minutes-while-active", live_trading: false });
+      if (path === "/api/health") return json({ ok: true, service: "defi-scanner-cloud", mode: "paper-trading", strategy: "trend-btc-eth", network: "base", schedule: "hourly", archived: { strategy: "bollinger", network: "ethereum-mainnet", symbols: SYMBOLS }, live_trading: false });
       if (path === "/api/market/status") return market(env).fetch("https://state/market-status");
       if (path === "/api/bollinger55/backtest") return market(env).fetch("https://state/bollinger55/backtest");
     }
@@ -61,6 +66,8 @@ async function route(request, env) {
       }
       if (path === "/api/paper/tick") return runCycle(env, "paper-tick");
     }
+    if (["/status", "/start", "/stop", "/cycle"].some(action => path === "/api/bot" + action))
+      return bot(env).fetch("https://bot" + path.slice("/api/bot".length), { method: request.method });
     if (["/status", "/start", "/stop", "/tick"].some(action => path === "/api/paper" + action))
       return paper(env).fetch("https://paper" + path.slice("/api/paper".length), { method: request.method });
     if (url.pathname === "/api/ethereum/status" && request.method === "GET") {

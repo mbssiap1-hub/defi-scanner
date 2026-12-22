@@ -171,13 +171,12 @@ test("the migration keeps old positions and their original 55% target", async t 
   assert.equal(mine.stake, 100);
   assert.ok(old.target_price < mine.target_price);
 });
-test("a scheduled run on a stopped simulation collects nothing", async () => {
+test("a manual cycle on a stopped simulation collects nothing", async () => {
   const paths = [];
   const stub = (name, body) => ({ idFromName: n => n, get: () => ({ fetch: async url => { paths.push(name + new URL(url).pathname); return Response.json(body); } }) });
-  await worker.scheduled({}, { PAPER_STATE: stub("paper", { ok: true, enabled: false, tick: "disabled" }), MARKET_STATE: stub("market", {}) });
+  await worker.fetch(new Request("https://app/api/paper/tick", { method: "POST" }), { PAPER_STATE: stub("paper", { ok: true, enabled: false, tick: "disabled" }), MARKET_STATE: stub("market", {}) });
   assert.deepEqual(paths, ["paper/status", "paper/tick"]);
 });
-
 test("a signal older than one hour is refused", async t => {
   const { call } = await setup(t, [pool(series(T0 - 300, 24 * 25), T0 + 4000)]);
   at(t, T0 + 4000);
