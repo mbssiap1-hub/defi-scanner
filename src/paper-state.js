@@ -13,16 +13,16 @@ export class PaperState {
     this.ctx=ctx; this.env=env;
     this.ready=ctx.blockConcurrencyWhile(async()=>{
       if(await ctx.storage.get("paper_bollinger_v1")) return;
-      ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS paper_account (
+      ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS paper_account_v2 (
         id INTEGER PRIMARY KEY CHECK(id=1), cash REAL NOT NULL, enabled INTEGER NOT NULL,
         created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
       )`);
-      ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS paper_positions (
+      ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS paper_positions_v2 (
         id TEXT PRIMARY KEY, symbol TEXT NOT NULL, network TEXT NOT NULL, pool_address TEXT NOT NULL,
         timeframe TEXT NOT NULL, stake REAL NOT NULL, entry_price REAL NOT NULL,
         entry_fee REAL NOT NULL, opened_at INTEGER NOT NULL, entry_candle_time INTEGER NOT NULL
       )`);
-      ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS paper_trades (
+      ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS paper_trades_v2 (
         id TEXT PRIMARY KEY, symbol TEXT NOT NULL, network TEXT NOT NULL, pool_address TEXT NOT NULL,
         timeframe TEXT NOT NULL, stake REAL NOT NULL, entry_price REAL NOT NULL, exit_price REAL NOT NULL,
         entry_fee REAL NOT NULL, exit_fee REAL NOT NULL, pnl REAL NOT NULL, reason TEXT NOT NULL,
@@ -36,21 +36,21 @@ export class PaperState {
     const url=new URL(request.url), now=Date.now();
     if(url.pathname==="/status"&&request.method==="GET") return this.status();
     if(url.pathname==="/start"&&request.method==="POST") {
-      this.ctx.storage.sql.exec("INSERT OR IGNORE INTO paper_account VALUES (1,?,1,?,?)",INITIAL_CASH,now,now);
-      this.ctx.storage.sql.exec("UPDATE paper_account SET enabled=1,updated_at=? WHERE id=1",now);
+      this.ctx.storage.sql.exec("INSERT OR IGNORE INTO paper_account_v2 VALUES (1,?,1,?,?)",INITIAL_CASH,now,now);
+      this.ctx.storage.sql.exec("UPDATE paper_account_v2 SET enabled=1,updated_at=? WHERE id=1",now);
       return this.status({message:"Paper trading activé. Aucun ordre réel."});
     }
     if(url.pathname==="/stop"&&request.method==="POST") {
-      this.ctx.storage.sql.exec("UPDATE paper_account SET enabled=0,updated_at=? WHERE id=1",now);
+      this.ctx.storage.sql.exec("UPDATE paper_account_v2 SET enabled=0,updated_at=? WHERE id=1",now);
       return this.status({message:"Paper trading arrêté. Les positions virtuelles sont conservées."});
     }
     if(url.pathname==="/tick"&&request.method==="POST") return this.tick(now);
     return json({ok:false,error:"Not found"},404);
   }
   status(extra={}) {
-    const account=this.ctx.storage.sql.exec("SELECT * FROM paper_account WHERE id=1").toArray()[0];
-    const positions=this.ctx.storage.sql.exec("SELECT * FROM paper_positions ORDER BY opened_at").toArray();
-    const trades=this.ctx.storage.sql.exec("SELECT * FROM paper_trades ORDER BY closed_at DESC LIMIT 100").toArray();
+    const account=this.ctx.storage.sql.exec("SELECT * FROM paper_account_v2 WHERE id=1").toArray()[0];
+    const positions=this.ctx.storage.sql.exec("SELECT * FROM paper_positions_v2 ORDER BY opened_at").toArray();
+    const trades=this.ctx.storage.sql.exec("SELECT * FROM paper_trades_v2 ORDER BY closed_at DESC LIMIT 100").toArray();
     const realized=trades.reduce((s,t)=>s+Number(t.pnl),0);
     return json({ok:true,mode:"paper-trading",network:"ethereum-mainnet",live_trading:false,
       enabled:Boolean(account?.enabled),initial_capital:INITIAL_CASH,cash:Number(account?.cash??INITIAL_CASH),
@@ -61,14 +61,14 @@ export class PaperState {
       costs:"0,8 % par côté + estimation gaz Ethereum de 3 € par côté",...extra});
   }
   async tick(now) {
-    const account=this.ctx.storage.sql.exec("SELECT * FROM paper_account WHERE id=1").toArray()[0];
+    const account=this.ctx.storage.sql.exec("SELECT * FROM paper_account_v2 WHERE id=1").toArray()[0];
     if(!account?.enabled) return this.status({tick:"disabled"});
     const market=this.env.MARKET_STATE.get(this.env.MARKET_STATE.idFromName("global"));
     const analysisResponse=await market.fetch("https://state/analysis");
     const analysis=await analysisResponse.json();
     const prices=new Map((analysis.assets||[]).filter(x=>String(x.chain_id).toLowerCase()==="ethereum")
       .map(x=>[String(x.pair_address).toLowerCase(),x]));
-    const positions=this.ctx.storage.sql.exec("SELECT * FROM paper_positions").toArray();
+    const positions=this.ctx.storage.sql.exec("SELECT * FROM paper_positions_v2").toArray();
     let closed=0,opened=0,skipped=0;
     for(const pos of positions) {
       const row=this.ctx.storage.sql.exec("SELECT candle_time,open,high,low,close,volume FROM ohlcv_candles WHERE network=? AND pool_address=? AND timeframe='10m' ORDER BY candle_time ASC",pos.network,pos.pool_address).toArray();
@@ -86,13 +86,13 @@ export class PaperState {
       const entryFee=Number(pos.entry_fee),exitFee=Math.max(0,Number(pos.stake)+gross)*FEE_RATE+3;
       const pnl=gross-entryFee-exitFee;
       if(pnl<=0) continue;
-      this.ctx.storage.sql.exec("UPDATE paper_account SET cash=cash+?,updated_at=? WHERE id=1",Number(pos.stake)+gross-exitFee,now);
-      this.ctx.storage.sql.exec("INSERT INTO paper_trades VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+      this.ctx.storage.sql.exec("UPDATE paper_account_v2 SET cash=cash+?,updated_at=? WHERE id=1",Number(pos.stake)+gross-exitFee,now);
+      this.ctx.storage.sql.exec("INSERT INTO paper_trades_v2 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         crypto.randomUUID(),pos.symbol,pos.network,pos.pool_address,pos.timeframe,pos.stake,pos.entry_price,target,
         entryFee,exitFee,pnl,"BOLLINGER_55_NET_PROFIT",pos.opened_at,now);
-      this.ctx.storage.sql.exec("DELETE FROM paper_positions WHERE id=?",pos.id); closed++;
+      this.ctx.storage.sql.exec("DELETE FROM paper_positions_v2 WHERE id=?",pos.id); closed++;
     }
-    const current=this.ctx.storage.sql.exec("SELECT * FROM paper_positions").toArray();
+    const current=this.ctx.storage.sql.exec("SELECT * FROM paper_positions_v2").toArray();
     const known=new Set(current.map(p=>p.network+":"+p.pool_address+":"+p.timeframe));
     const pools=this.ctx.storage.sql.exec("SELECT network,pool_address,symbol,MAX(candle_time) latest FROM ohlcv_candles WHERE timeframe='10m' AND network='ethereum' AND symbol IN ('DOGE','PEPE') GROUP BY network,pool_address,symbol").toArray();
     for(const pool of pools) {
@@ -112,10 +112,10 @@ export class PaperState {
         if(!bands||last.low>bands.lower||last.high<bands.lower) continue;
         if(last.low<=bands.lower&&last.high>=bands.upper) continue;
         const entry=Number(price.price_usd),stake=STAKE,entryFee=stake*FEE_RATE+3;
-        const cash=Number(this.ctx.storage.sql.exec("SELECT cash FROM paper_account WHERE id=1").toArray()[0]?.cash??0);
+        const cash=Number(this.ctx.storage.sql.exec("SELECT cash FROM paper_account_v2 WHERE id=1").toArray()[0]?.cash??0);
         if(cash<stake+entryFee||current.length+opened>=4) {skipped++;continue;}
-        this.ctx.storage.sql.exec("UPDATE paper_account SET cash=cash-?,updated_at=? WHERE id=1",stake+entryFee,now);
-        this.ctx.storage.sql.exec("INSERT INTO paper_positions VALUES (?,?,?,?,?,?,?,?,?,?)",
+        this.ctx.storage.sql.exec("UPDATE paper_account_v2 SET cash=cash-?,updated_at=? WHERE id=1",stake+entryFee,now);
+        this.ctx.storage.sql.exec("INSERT INTO paper_positions_v2 VALUES (?,?,?,?,?,?,?,?,?,?)",
           crypto.randomUUID(),pool.symbol,pool.network,pool.pool_address,tf.label,stake,entry,entryFee,now,last.time);
         known.add(key);opened++;
       }
