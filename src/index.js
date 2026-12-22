@@ -20,6 +20,13 @@ export default {
     if (url.pathname === "/api/health" && request.method === "GET") {
       return json({ ok:true, service:"defi-scanner-cloud", mode:"ethereum-execution-preparation", symbols:SYMBOLS, collection:"disabled", live_trading:false });
     }
+    if (url.pathname.startsWith("/api/paper/")) {
+      const action = url.pathname.slice("/api/paper".length);
+      if (!["/status","/start","/stop","/tick"].includes(action)) return json({ok:false,error:"Not found"},404);
+      const id = env.PAPER_STATE.idFromName("ethereum-bollinger-paper");
+      const state = env.PAPER_STATE.get(id);
+      return state.fetch("https://paper" + action, {method:request.method});
+    }
     if (url.pathname === "/api/ethereum/status" && request.method === "GET") {
       const rpc = env.ETHEREUM_RPC_URL;
       const wallet = env.EXECUTION_WALLET_ADDRESS || null;
@@ -59,7 +66,7 @@ export default {
       try { return await state.fetch("https://state/bollinger55/backtest" + url.search); }
       catch (error) { return json({ok:false,error:"Bollinger analysis temporarily unavailable",detail:String(error?.message||error),live_trading:false},503); }
     }
-    return json({error:"Not found",endpoints:["GET /api/health","GET /api/bollinger55/backtest"]},404);
+    return json({error:"Not found",endpoints:["GET /api/health","GET /api/bollinger55/backtest","GET /api/paper/status","POST /api/paper/start","POST /api/paper/stop","POST /api/paper/tick"]},404);
   }
 };
 
