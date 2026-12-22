@@ -1,6 +1,8 @@
 import { aggregateCandles } from "./strategy.mjs";
 import { backtestBollinger55 } from "./bollinger55.mjs";
 import { DASHBOARD_HTML, DASHBOARD_MANIFEST, DASHBOARD_SW } from "./dashboard.js";
+import { PaperState } from "./paper-state.js";
+export { PaperState } from "./paper-state.js";
 const SYMBOLS = ["DOGE","PEPE"];
 
 export default {
