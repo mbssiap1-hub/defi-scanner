@@ -45,7 +45,7 @@ test("lower-band contact buys once, with coherent cash, and never twice on one s
 test("a signal is refused once the price is already above the exit target", async t => {
   const candles = series(T0 - 300, 24 * 25);
   Object.assign(candles.at(-1), { high: 0.991, close: 0.99 }); // dip, then rebound
-  const { call } = await setup(t, [pool(candles, T0, 1.015)]);
+  const { call } = await setup(t, [pool(candles, T0, 1.03)]);
   await call("start");
   const r = await call("tick");
   assert.ok(r.diagnostics.signals_detected >= 1);
@@ -96,8 +96,9 @@ function mockApis(t, { price = 200 } = {}) {
     if (url.host === "api.dexscreener.com") {
       if (price !== 200) return new Response("", { status: price });
       const token = url.pathname.split("/").at(-1), pepe = token === TOKENS.PEPE;
-      return Response.json([{ chainId: "ethereum", pairAddress: pepe ? POOL : "0xD09e", priceUsd: "1", baseToken: { address: token }, liquidity: { usd: 1e6 } }]);
+      return Response.json([{ chainId: "ethereum", pairAddress: pepe ? POOL : "0xD09e", priceUsd: "1", priceNative: "0.0005", quoteToken: { symbol: "WETH" }, baseToken: { address: token }, liquidity: { usd: 1e6 } }]);
     }
+    if (url.host.includes("rpc")) return Response.json({ result: "0x" + (2e9).toString(16) });
     const start = Number(url.searchParams.get("start")), limit = Number(url.searchParams.get("limit")), rows = [];
     for (let s = start; s <= Date.now() / 1000 && rows.length < limit; s += 600)
       rows.push({ time_open: new Date(s * 1000).toISOString(), open: 1, high: 1, low: 1, close: 1, volume: 1 });
@@ -115,7 +116,8 @@ test("refresh stores both assets, pages the history, throttles, then only writes
   assert.equal(r.complete, true, JSON.stringify(r));
   assert.deepEqual(r.ohlcv.map(x => [x.symbol, x.pages]), [["DOGE", 3], ["PEPE", 3]]);
   assert.ok(r.ohlcv.every(x => x.candles_saved > 990));
-  assert.ok(calls.every(c => c.url.pathname.includes("ethereum")));
+  assert.ok(calls.every(c => c.url.href.includes("ethereum")));
+  assert.equal(r.gas.per_side, 0.8); // 200,000 units x 2 gwei x 2,000 USD
   assert.equal((await refresh()).throttled, true);
   at(t, T0 + 600);
   assert.deepEqual((await refresh()).ohlcv.map(x => x.candles_saved), [1, 1]);
@@ -140,4 +142,38 @@ test("the router exposes explicit JSON errors and blocks foreign origins", async
   const broken = await go("/api/paper/status");
   assert.equal(broken.status, 500);
   assert.equal((await broken.json()).ok, false);
+});
+
+test("only the selected 4h strategy buys, with the measured gas and a 100 EUR stake", async t => {
+  const { state, market, call } = await setup(t, [pool(series(T0 - 300, 24 * 25), T0)]);
+  const gas = { per_side: 0.5, at: T0 * 1000 };
+  market.fetch = async () => Response.json({ ok: true, pools: market.pools, gas });
+  await call("start");
+  const r = await call("tick");
+  assert.deepEqual(r.open_positions.map(p => [p.timeframe, p.stake, p.strategy]), [["4h", 100, "B20-2.5-100"]]);
+  assert.ok(Math.abs(r.open_positions[0].entry_fee - 1.3) < 1e-9);
+  assert.ok(Math.abs(r.cash - 98.7) < 1e-9);
+});
+test("the migration keeps old positions and their original 55% target", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: T0 * 1000 });
+  const ctx = fakeCtx(), market = { fetch: async () => Response.json({ ok: true, pools: [pool(series(T0 - 300, 24 * 25), T0)] }) };
+  ctx.db.exec("CREATE TABLE paper_account_v2 (id INTEGER PRIMARY KEY, cash REAL, enabled INTEGER, created_at INTEGER, updated_at INTEGER)");
+  ctx.db.exec("CREATE TABLE paper_positions_v2 (id TEXT PRIMARY KEY, symbol TEXT, network TEXT, pool_address TEXT, timeframe TEXT, stake REAL, entry_price REAL, entry_fee REAL, opened_at INTEGER, entry_candle_time INTEGER)");
+  ctx.db.exec("CREATE TABLE paper_trades_v2 (id TEXT PRIMARY KEY, symbol TEXT, network TEXT, pool_address TEXT, timeframe TEXT, stake REAL, entry_price REAL, exit_price REAL, entry_fee REAL, exit_fee REAL, pnl REAL, reason TEXT, opened_at INTEGER, closed_at INTEGER)");
+  ctx.db.exec(`INSERT INTO paper_account_v2 VALUES (1,171.8,1,0,0); INSERT INTO paper_positions_v2 VALUES ('old','PEPE','ethereum','${POOL}','2h',25,1,3.2,${T0 * 1000},0)`);
+  ctx.kv.set("paper_bollinger_v1", true);
+  const state = new PaperState(ctx, { MARKET_STATE: namespace(market) });
+  await new Promise(r => setImmediate(r));
+  const r = await (await state.fetch(new Request("https://p/tick", { method: "POST" }))).json();
+  const old = r.open_positions.find(p => p.id === "old");
+  assert.equal(old.strategy, null);
+  const mine = r.open_positions.find(p => p.id !== "old");
+  assert.equal(mine.stake, 100);
+  assert.ok(old.target_price < mine.target_price);
+});
+test("a scheduled run on a stopped simulation collects nothing", async () => {
+  const paths = [];
+  const stub = (name, body) => ({ idFromName: n => n, get: () => ({ fetch: async url => { paths.push(name + new URL(url).pathname); return Response.json(body); } }) });
+  await worker.scheduled({}, { PAPER_STATE: stub("paper", { ok: true, enabled: false, tick: "disabled" }), MARKET_STATE: stub("market", {}) });
+  assert.deepEqual(paths, ["paper/status", "paper/tick"]);
 });

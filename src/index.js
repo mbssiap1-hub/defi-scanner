@@ -15,7 +15,22 @@ async function refreshMarket(env, source) {
   return { http_status: response.status, ...await response.json() };
 }
 
+// A cycle first tries to refresh market data. A failed collection does not stop it:
+// exits and freshness rules apply to whatever real data is stored. A stopped
+// simulation collects nothing, so it costs no write.
+async function runCycle(env, source) {
+  const status = await (await paper(env).fetch("https://paper/status")).json();
+  const refresh = status.enabled ? await refreshMarket(env, source).catch(e => ({ ok: false, error: String(e?.message || e) })) : null;
+  const response = await paper(env).fetch("https://paper/tick", { method: "POST" });
+  return json({ ...await response.json(), market_refresh: refresh }, response.status);
+}
+
 export default {
+  async scheduled(event, env) {
+    const response = await runCycle(env, "cron"), r = await response.json();
+    console.log(JSON.stringify({ cycle: r.tick || "error", error: r.error, opened: r.opened, closed: r.closed, rows_written: r.market_refresh?.rows_written }));
+    if (!response.ok) throw new Error("Cycle automatique en échec : " + r.error);
+  },
   async fetch(request, env) {
     try { return await route(request, env); }
     catch (error) {
@@ -32,7 +47,7 @@ async function route(request, env) {
       if (page) return new Response(page, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
       if (path === "/manifest.webmanifest") return new Response(DASHBOARD_MANIFEST, { headers: { "content-type": "application/manifest+json; charset=utf-8", "cache-control": "public, max-age=3600" } });
       if (path === "/sw.js") return new Response(DASHBOARD_SW, { headers: { "content-type": "application/javascript; charset=utf-8", "cache-control": "no-cache", "service-worker-allowed": "/" } });
-      if (path === "/api/health") return json({ ok: true, service: "defi-scanner-cloud", mode: "paper-trading", network: "ethereum-mainnet", symbols: SYMBOLS, collection: "on-demand", live_trading: false });
+      if (path === "/api/health") return json({ ok: true, service: "defi-scanner-cloud", mode: "paper-trading", network: "ethereum-mainnet", symbols: SYMBOLS, collection: "every-30-minutes-while-active", live_trading: false });
       if (path === "/api/market/status") return market(env).fetch("https://state/market-status");
       if (path === "/api/bollinger55/backtest") return market(env).fetch("https://state/bollinger55/backtest");
     }
@@ -44,14 +59,7 @@ async function route(request, env) {
         const result = await refreshMarket(env, "manual-refresh");
         return json(result, result.http_status);
       }
-      if (path === "/api/paper/tick") {
-        // A cycle first tries to refresh market data. A failed collection does not
-        // stop it: exits and freshness rules apply to whatever real data is stored.
-        const status = await (await paper(env).fetch("https://paper/status")).json();
-        const refresh = status.enabled ? await refreshMarket(env, "paper-tick").catch(e => ({ ok: false, error: String(e?.message || e) })) : null;
-        const response = await paper(env).fetch("https://paper/tick", { method: "POST" });
-        return json({ ...await response.json(), market_refresh: refresh }, response.status);
-      }
+      if (path === "/api/paper/tick") return runCycle(env, "paper-tick");
     }
     if (["/status", "/start", "/stop", "/tick"].some(action => path === "/api/paper" + action))
       return paper(env).fetch("https://paper" + path.slice("/api/paper".length), { method: request.method });

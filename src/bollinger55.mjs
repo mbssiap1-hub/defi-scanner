@@ -11,6 +11,15 @@ export const BOLLINGER_55_CONFIG = Object.freeze({
   max_holding_candles: 0 // 0 = no time exit; stop-loss is intentionally not invented.
 });
 
+// Rules used by the paper engine since 2026-12-22, chosen on 5.5 months of PEPE data
+// (see README). Positions opened earlier keep the rules they were bought with.
+export const STRATEGIES = Object.freeze({
+  "B20-2-55": BOLLINGER_55_CONFIG,
+  "B20-2.5-100": Object.freeze({ ...BOLLINGER_55_CONFIG, standard_deviations: 2.5, exit_progress: 1 })
+});
+export const LEGACY_STRATEGY = "B20-2-55";
+export const ACTIVE = Object.freeze({ strategy: "B20-2.5-100", timeframes: ["4h"], stake: 100, max_positions: 1 });
+
 function validateCandles(candles) {
   if (!Array.isArray(candles)) throw new Error("candles must be an array");
   return candles.map((c, i) => {
@@ -49,7 +58,7 @@ export function bollinger55Signal(candles, index, config = BOLLINGER_55_CONFIG) 
 
 export function bollinger55ExitPrice(side, lower, upper, progress = 0.55) {
   if (!["LONG","SHORT"].includes(side) || !(upper > lower) ||
-      !Number.isFinite(progress) || progress <= 0 || progress >= 1)
+      !Number.isFinite(progress) || progress <= 0 || progress > 1)
     throw new Error("Invalid Bollinger exit parameters");
   return side === "LONG"
     ? lower + progress * (upper-lower)
@@ -150,7 +159,7 @@ export function backtestBollinger55(inputCandles, options = {}) {
   const gains=trades.filter(t=>t.net_pnl>0).reduce((s,t)=>s+t.net_pnl,0);
   const loss= -trades.filter(t=>t.net_pnl<0).reduce((s,t)=>s+t.net_pnl,0);
   return {
-    strategy:"Bollinger 20 / 2σ / 55% net-positive exit",
+    strategy:`Bollinger ${config.period} / ${config.standard_deviations}σ / ${config.exit_progress*100}% net-positive exit`,
     initial_capital:initialCapital, final_equity:Number(equity.toFixed(2)),
     net_pnl:Number((equity-initialCapital).toFixed(2)), trades:trades.length,wins,losses,
     win_rate_pct:trades.length?Number((wins/trades.length*100).toFixed(2)):null,
@@ -168,7 +177,7 @@ export function backtestBollinger55(inputCandles, options = {}) {
     ambiguous_candles_skipped:ambiguousCandles,
     assumptions:{period:config.period,standard_deviations:config.standard_deviations,
       exit_progress:config.exit_progress,entry:"band touch on closed candle, next candle open",
-      exit:"55% from lower to upper band of the previous closed candle, only if estimated net P&L is positive",
+      exit:"target from lower to upper band of the previous closed candle, only if estimated net P&L is positive",
       fee_rate_per_side_pct:feeRate*100,gas_per_side:gasPerSide,
       max_holding_candles:maxHolding||null,ambiguous_candle:"skip if both bands touched",
       execution:"long-only spot simulation, no short selling"},

@@ -20,6 +20,18 @@ export const TOKENS = Object.freeze({
   PEPE: "0x6982508145454ce325ddbe47a25d4ec3d2311933"
 });
 export const MIN_LIQUIDITY_USD = 100000;
+// Gas: a 200,000-unit swap at the live network price. The floor is the upper quartile
+// paid by 100 real PEPE/WETH swaps on 2026-12-22 (median about 0.10 EUR).
+export const SWAP_GAS_UNITS = 200000;
+export const GAS_FLOOR = 0.30;
+export const GAS_FALLBACK = 1;          // used when no recent measure exists
+export const GAS_MAX_AGE_MS = 2 * 60 * 60 * 1000;
+export function gasCost(gasPriceWei, ethUsd) {
+  // USD counted as EUR, which slightly overestimates the cost.
+  const cost = Number(gasPriceWei) / 1e18 * SWAP_GAS_UNITS * ethUsd;
+  if (!(cost > 0) || !Number.isFinite(cost)) throw new Error("Mesure du gaz invalide");
+  return Math.max(GAS_FLOOR, cost);
+}
 export const SYMBOLS = Object.freeze(Object.keys(TOKENS));
 
 const sameAddress = (a, b) => String(a || "").toLowerCase() === String(b || "").toLowerCase();

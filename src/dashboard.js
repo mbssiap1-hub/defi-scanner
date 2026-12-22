@@ -13,15 +13,15 @@ button.main{background:#1f7a66;grid-column:1/-1}button:disabled{opacity:.55}.sto
 .warn{color:#f4c66b}.bad{color:#ff8f8f}#message{border-left:4px solid #52d6b2}#message.bad{border-left-color:#ff8f8f}#message.warn{border-left-color:#f4c66b}
 footer{text-align:center;color:#8496ae;font-size:12px}
 </style></head><body>
-<header><div class="sub">ETHEREUM MAINNET · SIMULATION VIRTUELLE</div><h1>DEFI <span>SCANNER</span></h1><div class="sub">DOGE et PEPE · Bollinger 20 / 2σ · sortie 55 %</div></header>
+<header><div class="sub">ETHEREUM MAINNET · SIMULATION VIRTUELLE</div><h1>DEFI <span>SCANNER</span></h1><div class="sub">DOGE et PEPE · Bollinger 20 / 2,5σ · 4 h · sortie bande haute</div></header>
 <main>
 <div class="actions"><button id="tick" class="main">Exécuter un cycle</button><button id="start">Démarrer</button><button id="stop" class="stop">Arrêter</button><button id="marketRefresh">Actualiser le marché</button><button id="refresh">Actualiser l’affichage</button></div>
 <div id="message" class="card" role="status" aria-live="polite">Chargement…</div>
 <h2>Compte virtuel</h2><div id="status" class="card muted">Chargement du compte virtuel…</div>
 <div id="market"></div><div id="positions"></div><div id="trades"></div><div id="diagnostics"></div>
-<div class="card"><b>Règles de simulation</b><div class="line"><span>Mise / positions max.</span><b>25 € / 4</b></div><div class="line"><span>Frais par côté</span><b>0,8 % + 3 € de gaz</b></div><div class="line"><span>Hausse nécessaire pour couvrir les frais</span><b id="move">–</b></div></div>
-<p class="muted">Cycles manuels, aucun ordre réel. DOGE est suivi via WDOGE, un jeton ERC-20 sur Ethereum : ce n’est pas la monnaie native de la blockchain Dogecoin et son prix peut s’en écarter.</p>
-</main><footer>DEFI SCANNER V9 · AUCUN PORTEFEUILLE CONNECTÉ</footer>
+<div class="card"><b>Règles de simulation</b><div class="line"><span>Mise / positions max.</span><b id="stake">–</b></div><div class="line"><span>Frais par côté</span><b id="gas">–</b></div><div class="line"><span>Hausse nécessaire pour couvrir les frais</span><b id="move">–</b></div></div>
+<p class="muted">Un cycle automatique a lieu toutes les 30 minutes tant que la simulation est active. Aucun ordre réel. DOGE est suivi via WDOGE, un jeton ERC-20 sur Ethereum : ce n’est pas la monnaie native de la blockchain Dogecoin et son prix peut s’en écarter.</p>
+</main><footer>DEFI SCANNER V10 · AUCUN PORTEFEUILLE CONNECTÉ</footer>
 <script>
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
@@ -59,8 +59,9 @@ function refreshText(m){
 function renderAccount(d){
  $('status').className='card';
  $('status').innerHTML=line('État',d.enabled?'SIMULATION ACTIVE':'ARRÊTÉE',d.enabled?'ok':'warn')+line('Solde disponible',eur(d.cash))+line('Capital réservé',eur(d.reserved_stake))+line('Résultat net réalisé',eur(d.realized_pnl),pnlClass(d.realized_pnl))+line('Positions ouvertes / trades clôturés',d.position_count+' / '+d.total_trades)+'<div class="muted">Capital de départ : '+eur(d.initial_capital)+'</div>';
+ $('stake').textContent=eur(d.stake)+' / '+d.max_positions;$('gas').textContent='0,8 % + '+eur(d.gas.per_side)+' de gaz'+(d.gas.estimated?' (par défaut)':' (mesuré)');
  $('move').textContent='+'+String(d.required_move_pct).replace('.',',')+' %';
- $('positions').innerHTML=section('Positions virtuelles',d.open_positions.map(p=>card(p.symbol+' · '+p.timeframe,line('Ouverte',when(p.opened_at))+line('Prix d’entrée',px(p.entry_price))+line('Dernier prix',px(p.mark_price))+line('Cible 55 %',px(p.target_price))+line('Seuil de rentabilité',px(p.break_even_price))+line('Résultat net estimé',eur(p.unrealized_net_pnl),pnlClass(p.unrealized_net_pnl)))),'Aucune position ouverte.');
+ $('positions').innerHTML=section('Positions virtuelles',d.open_positions.map(p=>card(p.symbol+' · '+p.timeframe+' · '+eur(p.stake)+(p.strategy?'':' · anciennes règles'),line('Ouverte',when(p.opened_at))+line('Prix d’entrée',px(p.entry_price))+line('Dernier prix',px(p.mark_price))+line('Cible de sortie',px(p.target_price))+line('Seuil de rentabilité',px(p.break_even_price))+line('Résultat net estimé',eur(p.unrealized_net_pnl),pnlClass(p.unrealized_net_pnl)))),'Aucune position ouverte.');
  $('trades').innerHTML=section('Historique des trades',d.closed_trades.slice(0,20).map(t=>card(t.symbol+' · '+t.timeframe,line('Ouvert / clôturé',when(t.opened_at)+' / '+when(t.closed_at))+line('Entrée / sortie',px(t.entry_price)+' / '+px(t.exit_price))+line('Frais',eur(t.entry_fee+t.exit_fee))+line('Résultat net',eur(t.pnl),pnlClass(t.pnl)))),'Aucun trade clôturé.');
  const x=d.diagnostics;
  $('diagnostics').innerHTML='<h3>Diagnostic du dernier cycle</h3>'+(x?'<div class="card">'+line('Exécuté',when(x.evaluated_at)+(x.duration_ms==null?'':' ('+x.duration_ms+' ms)'))+line('Pools reçus',x.pools_received)+line('Prix valides / absents / périmés',x.prices_available+' / '+x.prices_missing+' / '+x.stale_prices)+line('Bougies 10 min',x.candles_available)+line('Périodes exploitables',x.timeframes_ready)+line('Signaux / ambigus',x.signals_detected+' / '+x.signals_ambiguous)+line('Achats / ventes virtuels',x.opened+' / '+x.closed)+line('Refus',x.skipped)+'</div><div class="card"><b>Décisions</b>'+(x.decisions||[]).map(v=>'<div class="line"><span>'+esc(v.symbol)+' '+esc(v.timeframe||'')+'</span><span>'+esc(v.reason)+'</span></div>').join('')+'</div>':'<div class="card muted">Aucun cycle exécuté pour le moment.</div>');
@@ -98,7 +99,7 @@ export const DASHBOARD_MANIFEST = JSON.stringify({ name: "DEFI SCANNER", short_n
   display: "standalone", background_color: "#0b1220", theme_color: "#101827", icons: [] });
 
 // Network first for the page only. API calls never go through the cache.
-export const DASHBOARD_SW = `const CACHE='defi-scanner-paper-v9';
+export const DASHBOARD_SW = `const CACHE='defi-scanner-paper-v10';
 self.addEventListener('install',e=>e.waitUntil(caches.open(CACHE).then(c=>c.add('/')).then(()=>self.skipWaiting())));
 self.addEventListener('activate',e=>e.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(k=>k!==CACHE).map(k=>caches.delete(k)))).then(()=>self.clients.claim())));
 self.addEventListener('fetch',e=>{if(e.request.mode==='navigate')e.respondWith(fetch(e.request).catch(async()=>(await caches.match('/'))||Response.error()))});`;

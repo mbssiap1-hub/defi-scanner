@@ -1,12 +1,14 @@
-// Ethereum-only Bollinger 55% cloud paper trading. No wallet, signer or live orders.
-import { TIMEFRAMES, PRICE_MAX_AGE_MS, SOURCE_SECONDS, aggregateAligned, checkWindow } from "./market-data.mjs";
-import { bollingerBands, bollinger55Signal, bollinger55ExitPrice, breakEvenPrice, findBollinger55Exit, netResult } from "./bollinger55.mjs";
+// Ethereum-only Bollinger cloud paper trading. No wallet, signer or live orders.
+import { TIMEFRAMES, PRICE_MAX_AGE_MS, SOURCE_SECONDS, GAS_FALLBACK, aggregateAligned, checkWindow } from "./market-data.mjs";
+import { ACTIVE, STRATEGIES, LEGACY_STRATEGY, bollingerBands, bollinger55Signal, bollinger55ExitPrice, breakEvenPrice, findBollinger55Exit, netResult } from "./bollinger55.mjs";
 
 const INITIAL_CASH = 200;
-const STAKE = 25;
-const MAX_POSITIONS = 4;
+const STAKE = ACTIVE.stake;
+const MAX_POSITIONS = ACTIVE.max_positions;
+const RULES = STRATEGIES[ACTIVE.strategy];
+const ENTRY_TIMEFRAMES = TIMEFRAMES.filter(tf => ACTIVE.timeframes.includes(tf.label));
+const rulesOf = position => STRATEGIES[position.strategy || LEGACY_STRATEGY];
 const FEE_RATE = 0.008;
-const GAS_PER_SIDE = 3;
 const MAX_PRICE_GAP = 0.10; // price vs last recent candle, guards against mismatched sources
 
 export class PaperState {
@@ -15,7 +17,18 @@ export class PaperState {
     this.env = env;
     this.sql = ctx.storage.sql;
     ctx.blockConcurrencyWhile(async () => {
-      if (await ctx.storage.get("paper_bollinger_v1")) return;
+      await this.createTables();
+      // Additive migration: remembers which rules each position was bought with.
+      if (await ctx.storage.get("paper_strategy_column")) return;
+      for (const table of ["paper_positions_v2", "paper_trades_v2"])
+        if (!this.sql.exec(`SELECT name FROM pragma_table_info('${table}') WHERE name='strategy'`).toArray().length)
+          this.sql.exec(`ALTER TABLE ${table} ADD COLUMN strategy TEXT`);
+      await ctx.storage.put("paper_strategy_column", true);
+    });
+  }
+
+  async createTables() {
+      if (await this.ctx.storage.get("paper_bollinger_v1")) return;
       this.sql.exec(`CREATE TABLE IF NOT EXISTS paper_account_v2 (
         id INTEGER PRIMARY KEY CHECK(id=1), cash REAL NOT NULL, enabled INTEGER NOT NULL,
         created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
@@ -31,8 +44,7 @@ export class PaperState {
         entry_fee REAL NOT NULL, exit_fee REAL NOT NULL, pnl REAL NOT NULL, reason TEXT NOT NULL,
         opened_at INTEGER NOT NULL, closed_at INTEGER NOT NULL
       )`);
-      await ctx.storage.put("paper_bollinger_v1", true);
-    });
+      await this.ctx.storage.put("paper_bollinger_v1", true);
   }
 
   async fetch(request) {
@@ -65,19 +77,21 @@ export class PaperState {
   async status(extra = {}) {
     const diagnostics = await this.ctx.storage.get("paper_last_tick_diagnostics") || null;
     const account = this.account(), positions = this.positions();
+    const gas = diagnostics?.gas || { per_side: GAS_FALLBACK, estimated: true };
     const totals = this.sql.exec("SELECT COUNT(*) AS n, COALESCE(SUM(pnl),0) AS pnl FROM paper_trades_v2").toArray()[0];
     return json({ ok: true, mode: "paper-trading", network: "ethereum-mainnet", live_trading: false,
       enabled: Boolean(account?.enabled), initial_capital: INITIAL_CASH, cash: Number(account?.cash ?? INITIAL_CASH),
       reserved_stake: positions.reduce((s, p) => s + p.stake, 0),
       open_positions: positions.map(p => ({ ...p,
-        break_even_price: breakEvenPrice({ stake: p.stake, entryPrice: p.entry_price, entryFee: p.entry_fee, feeRate: FEE_RATE, gasPerSide: GAS_PER_SIDE }),
+        break_even_price: breakEvenPrice({ stake: p.stake, entryPrice: p.entry_price, entryFee: p.entry_fee, feeRate: FEE_RATE, gasPerSide: gas.per_side }),
         ...(diagnostics?.marks?.[p.id] || {}) })),
       closed_trades: this.sql.exec("SELECT * FROM paper_trades_v2 ORDER BY closed_at DESC LIMIT 100").toArray(),
       realized_pnl: Number(totals.pnl.toFixed(6)), total_trades: totals.n, position_count: positions.length,
       updated_at: account?.updated_at ?? null, diagnostics,
-      strategy: "Bollinger 20 / 2σ, achat au contact de la bande basse, sortie à 55 % du couloir",
-      costs: "0,8 % par côté + estimation gaz Ethereum de 3 € par côté",
-      required_move_pct: Number(((breakEvenPrice({ stake: STAKE, entryPrice: 1, entryFee: STAKE * FEE_RATE + GAS_PER_SIDE, feeRate: FEE_RATE, gasPerSide: GAS_PER_SIDE }) - 1) * 100).toFixed(2)),
+      strategy: "Bollinger 20 / 2,5σ en 4h, achat au contact de la bande basse, sortie à la bande haute",
+      stake: STAKE, max_positions: MAX_POSITIONS, gas,
+      costs: "0,8 % par côté + gaz Ethereum mesuré",
+      required_move_pct: Number(((breakEvenPrice({ stake: STAKE, entryPrice: 1, entryFee: STAKE * FEE_RATE + gas.per_side, feeRate: FEE_RATE, gasPerSide: gas.per_side }) - 1) * 100).toFixed(2)),
       ...extra });
   }
 
@@ -96,7 +110,8 @@ export class PaperState {
     const blank = () => ({ pools: 0, price_ok: 0, price_missing: 0, price_stale: 0, candles: 0, timeframes_ready: 0, signals: 0 });
     const d = { pools_received: 0, prices_available: 0, prices_missing: 0, stale_prices: 0, candles_available: 0,
       timeframes_ready: 0, signals_detected: 0, signals_ambiguous: 0, opened: 0, closed: 0, skipped: 0,
-      by_symbol: { DOGE: blank(), PEPE: blank() }, pools: [], decisions: [], marks: {} };
+      by_symbol: { DOGE: blank(), PEPE: blank() }, pools: [], decisions: [], marks: {}, gas: data.gas || { per_side: GAS_FALLBACK, estimated: true } };
+    const gasPerSide = d.gas.per_side;
     let cash = account.cash;
 
     const series = new Map();
@@ -107,23 +122,24 @@ export class PaperState {
     // progress at entry time may have reached the target before the purchase.
     for (const pos of this.positions()) {
       const candles = series.get(pos.pool_address + ":" + pos.timeframe) || [];
-      const costs = { stake: pos.stake, entryPrice: pos.entry_price, entryFee: pos.entry_fee, feeRate: FEE_RATE, gasPerSide: GAS_PER_SIDE };
+      const costs = { stake: pos.stake, entryPrice: pos.entry_price, entryFee: pos.entry_fee, feeRate: FEE_RATE, gasPerSide };
+      const rules = rulesOf(pos);
       const from = candles.findIndex(c => c.time * 1000 >= pos.opened_at);
-      const exit = from < 0 ? null : findBollinger55Exit(candles, from, candles.length - 1, costs);
+      const exit = from < 0 ? null : findBollinger55Exit(candles, from, candles.length - 1, costs, rules);
       const label = { symbol: pos.symbol, pool: pos.pool_address, timeframe: pos.timeframe };
       if (exit) {
         cash += pos.stake + exit.gross - exit.exitFee;
-        this.sql.exec("INSERT INTO paper_trades_v2 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        this.sql.exec("INSERT INTO paper_trades_v2 (id,symbol,network,pool_address,timeframe,stake,entry_price,exit_price,entry_fee,exit_fee,pnl,reason,opened_at,closed_at,strategy) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
           crypto.randomUUID(), pos.symbol, pos.network, pos.pool_address, pos.timeframe, pos.stake, pos.entry_price, exit.exitPrice,
-          pos.entry_fee, exit.exitFee, exit.net, "BOLLINGER_55_NET_PROFIT", pos.opened_at, now);
+          pos.entry_fee, exit.exitFee, exit.net, "BOLLINGER_TARGET_NET_PROFIT", pos.opened_at, now, pos.strategy || LEGACY_STRATEGY);
         this.sql.exec("DELETE FROM paper_positions_v2 WHERE id=?", pos.id);
         d.closed++;
-        d.decisions.push({ ...label, decision: "VIRTUAL_SELL", reason: "Cible 55 % atteinte avec un résultat net positif", exit_price: exit.exitPrice });
+        d.decisions.push({ ...label, decision: "VIRTUAL_SELL", reason: "Cible atteinte avec un résultat net positif", exit_price: exit.exitPrice });
         continue;
       }
-      const bands = candles.length ? bollingerBands(candles, candles.length - 1) : null;
+      const bands = candles.length ? bollingerBands(candles, candles.length - 1, rules.period, rules.standard_deviations) : null;
       const price = data.pools.find(p => p.pool_address === pos.pool_address)?.price;
-      d.marks[pos.id] = { target_price: bands && bands.upper > bands.lower ? bollinger55ExitPrice("LONG", bands.lower, bands.upper) : null,
+      d.marks[pos.id] = { target_price: bands && bands.upper > bands.lower ? bollinger55ExitPrice("LONG", bands.lower, bands.upper, rules.exit_progress) : null,
         mark_price: price?.usd ?? null, mark_at: price?.at ?? null,
         unrealized_net_pnl: price ? netResult({ ...costs, exitPrice: price.usd }).net : null };
       d.decisions.push({ ...label, decision: "HOLD", reason: "Cible de sortie rentable non atteinte" });
@@ -151,28 +167,33 @@ export class PaperState {
       if (last && nowSeconds - last.time < 3 * SOURCE_SECONDS && Math.abs(price.usd / last.close - 1) > MAX_PRICE_GAP) {
         skip("MISMATCH", "Prix et bougies incohérents (écart supérieur à 10 %)"); continue;
       }
-      for (const tf of TIMEFRAMES) {
+      for (const tf of ENTRY_TIMEFRAMES) {
         const key = address + ":" + tf.label, candles = series.get(key);
         const decide = (decision, reason, more = {}) => d.decisions.push({ symbol, pool: address, timeframe: tf.label, decision, reason, ...more });
         const window = checkWindow(candles, tf.seconds, nowSeconds);
         if (!window.ok) { decide(window.decision, window.reason); continue; }
         d.timeframes_ready++; summary.timeframes_ready++;
         const lastBar = candles.at(-1);
-        const { signal, bands } = bollinger55Signal(candles, candles.length - 1);
+        const { signal, bands } = bollinger55Signal(candles, candles.length - 1, RULES);
         const levels = { candle_time: lastBar.time, low: lastBar.low, lower_band: bands.lower, upper_band: bands.upper };
         if (signal === "AMBIGUOUS_BOTH_BANDS") { d.signals_ambiguous++; decide("SKIP", "Bougie ambiguë, contact des deux bandes", levels); continue; }
         if (signal !== "BUY_LONG") { decide("NO_SIGNAL", "Pas de contact avec la bande basse", levels); continue; }
         d.signals_detected++; summary.signals++;
-        const entryFee = STAKE * FEE_RATE + GAS_PER_SIDE;
+        const entryFee = STAKE * FEE_RATE + gasPerSide;
+        const target = bollinger55ExitPrice("LONG", bands.lower, bands.upper, RULES.exit_progress);
         const refusal = held.has(key) ? "Position déjà ouverte sur cette période"
-          : price.usd >= bollinger55ExitPrice("LONG", bands.lower, bands.upper) ? "Rebond déjà passé : prix au-dessus de la cible de sortie"
+          : price.usd >= target ? "Rebond déjà passé : prix au-dessus de la cible de sortie"
           : signals[key] === lastBar.time ? "Signal déjà utilisé pour un achat"
-          : open.length + d.opened >= MAX_POSITIONS ? "Limite de 4 positions atteinte"
+          : netResult({ stake: STAKE, entryPrice: price.usd, entryFee, exitPrice: target, feeRate: FEE_RATE, gasPerSide }).net <= 0 ? "Cible trop proche pour couvrir les frais"
+          : open.filter(p => p.strategy === ACTIVE.strategy).length + d.opened >= MAX_POSITIONS ? `Limite de ${MAX_POSITIONS} position atteinte`
           : cash < STAKE + entryFee ? "Solde insuffisant pour la mise et les frais" : null;
         if (refusal) { d.skipped++; decide("REJECTED", refusal, levels); continue; }
         cash -= STAKE + entryFee;
-        this.sql.exec("INSERT INTO paper_positions_v2 VALUES (?,?,?,?,?,?,?,?,?,?)",
-          crypto.randomUUID(), symbol, pool.network, address, tf.label, STAKE, price.usd, entryFee, now, lastBar.time);
+        const id = crypto.randomUUID();
+        d.marks[id] = { target_price: target, mark_price: price.usd, mark_at: price.at,
+          unrealized_net_pnl: netResult({ stake: STAKE, entryPrice: price.usd, entryFee, exitPrice: price.usd, feeRate: FEE_RATE, gasPerSide }).net };
+        this.sql.exec("INSERT INTO paper_positions_v2 (id,symbol,network,pool_address,timeframe,stake,entry_price,entry_fee,opened_at,entry_candle_time,strategy) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+          id, symbol, pool.network, address, tf.label, STAKE, price.usd, entryFee, now, lastBar.time, ACTIVE.strategy);
         signals[key] = lastBar.time; held.add(key); d.opened++;
         decide("VIRTUAL_BUY", "Contact avec la bande basse", { ...levels, entry_price: price.usd });
       }

@@ -4,6 +4,7 @@
   "main": "src/index.js",
   "compatibility_date": "2026-12-20",
   "workers_dev": true,
+  "triggers": { "crons": ["5,35 * * * *"] },
   "observability": { "enabled": true },
   "durable_objects": {
     "bindings": [

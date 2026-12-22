@@ -1,8 +1,8 @@
 // Durable Object that stores real market data: DexScreener prices and DexPaprika
 // 10-minute candles, for DOGE and PEPE on Ethereum only.
 import { NETWORK, SOURCE_SECONDS, SYMBOLS, TIMEFRAMES, TOKENS, PRICE_MAX_AGE_MS, MIN_LIQUIDITY_USD,
-  selectPool, parseOhlcv, aggregateAligned } from "./market-data.mjs";
-import { backtestBollinger55 } from "./bollinger55.mjs";
+  GAS_FALLBACK, GAS_MAX_AGE_MS, gasCost, selectPool, parseOhlcv, aggregateAligned } from "./market-data.mjs";
+import { ACTIVE, STRATEGIES, backtestBollinger55 } from "./bollinger55.mjs";
 
 const DAY = 24 * 60 * 60;
 const HISTORY_SECONDS = 7 * DAY - 3600; // the free DexPaprika plan refuses anything older than 7 days
@@ -12,6 +12,7 @@ const PAGE_LIMIT = 366;               // DexPaprika maximum per request
 const MAX_PAGES = 4;
 const OVERLAP_SECONDS = 6 * SOURCE_SECONDS;
 const API_TIMEOUT_MS = 10000;
+const ETHEREUM_RPC = "https://ethereum-rpc.publicnode.com"; // read-only, no account involved
 
 const message = error => String(error?.message || error);
 const isQuotaError = error => message(error).includes("Exceeded allowed rows written");
@@ -89,6 +90,7 @@ export class MarketState {
     await this.ctx.storage.put("market_last_refresh", now);
     this.rowsWritten = 1;
     const prices = await Promise.all(SYMBOLS.map(symbol => this.collectPrice(symbol, now)));
+    const gas = await this.collectGas(prices.find(p => p.eth_usd)?.eth_usd, now);
     const ohlcv = [];
     for (const symbol of SYMBOLS) ohlcv.push(await this.collectCandles(symbol, source, now));
     const errors = prices.filter(p => p.error).map(p => `${p.symbol}: ${p.error}`);
@@ -98,7 +100,26 @@ export class MarketState {
     await this.cleanup(now);
     const all = [...prices, ...ohlcv];
     return json({ ok: all.some(x => !x.error), complete: all.every(x => !x.error), throttled: false, collected_at: now,
-      duration_ms: Date.now() - now, rows_written: this.rowsWritten, prices, ohlcv });
+      duration_ms: Date.now() - now, rows_written: this.rowsWritten, prices, ohlcv, gas });
+  }
+
+  async collectGas(ethUsd, now) {
+    try {
+      if (!ethUsd) throw new Error("prix ETH indisponible");
+      const response = await fetch(ETHEREUM_RPC, { method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_gasPrice", params: [] }), signal: AbortSignal.timeout(API_TIMEOUT_MS) });
+      if (!response.ok) throw new Error("RPC HTTP " + response.status);
+      const wei = Number((await response.json()).result);
+      const gas = { per_side: Number(gasCost(wei, ethUsd).toFixed(4)), gwei: Number((wei / 1e9).toFixed(4)), eth_usd: Math.round(ethUsd), at: now };
+      await this.ctx.storage.put("gas_estimate", gas);
+      this.rowsWritten++;
+      return gas;
+    } catch (error) { return { error: "Gaz : " + message(error) }; }
+  }
+
+  async currentGas() {
+    const gas = await this.ctx.storage.get("gas_estimate");
+    return gas && Date.now() - gas.at <= GAS_MAX_AGE_MS ? gas : { per_side: GAS_FALLBACK, estimated: true };
   }
 
   write(statement, ...params) {
@@ -124,7 +145,9 @@ export class MarketState {
         now, symbol, NETWORK, pair.pairAddress, Number(pair.priceUsd), Number(pair.liquidity?.usd || 0),
         Number(pair.volume?.h24 || 0), Number(pair.priceChange?.m5 ?? 0), Number(pair.priceChange?.h1 ?? 0), Number(pair.priceChange?.h24 ?? 0));
       Object.assign(result, { pool_address: pair.pairAddress, dex: pair.dexId || null, quote: pair.quoteToken?.symbol || null,
-        price_usd: Number(pair.priceUsd), liquidity_usd: Number(pair.liquidity?.usd || 0), volume_24h_usd: Number(pair.volume?.h24 || 0) });
+        price_usd: Number(pair.priceUsd),
+        eth_usd: pair.quoteToken?.symbol === "WETH" && Number(pair.priceNative) > 0 ? Number(pair.priceUsd) / Number(pair.priceNative) : null,
+        liquidity_usd: Number(pair.liquidity?.usd || 0), volume_24h_usd: Number(pair.volume?.h24 || 0) });
     } catch (error) { result.error = message(error); }
     result.duration_ms = Date.now() - started;
     return result;
@@ -226,14 +249,14 @@ export class MarketState {
       }
     }
     const missing = SYMBOLS.filter(s => !pools.some(p => p.symbol === s && p.followed));
-    return { ok: true, network: NETWORK, generated_at: Date.now(), pools, missing };
+    return { ok: true, network: NETWORK, generated_at: Date.now(), gas: await this.currentGas(), pools, missing };
   }
 
   async marketStatus() {
     const now = Date.now();
-    const { pools, missing } = await this.marketData(0);
+    const { pools, missing, gas } = await this.marketData(0);
     const age = ms => ms ? Math.round((now - ms) / 60000) : null;
-    return { ok: true, network: NETWORK, generated_at: now, missing,
+    return { ok: true, network: NETWORK, generated_at: now, missing, gas,
       last_refresh: Number(await this.ctx.storage.get("market_last_refresh") || 0) || null,
       pools: pools.map(({ candles, ...pool }) => ({ ...pool, price_age_minutes: age(pool.price?.at),
         candles_10m: candles.length, first_candle: candles[0]?.time ?? null, last_candle: candles.at(-1)?.time ?? null,
@@ -243,13 +266,13 @@ export class MarketState {
   }
 
   async backtest() {
-    const { pools } = await this.marketData(0);
+    const { pools, gas } = await this.marketData(0);
     const results = [];
     for (const pool of pools) for (const tf of TIMEFRAMES) {
       const candles = aggregateAligned(pool.candles, tf.seconds, pool.fetched_through);
       const head = { symbol: pool.symbol, network: NETWORK, pool_address: pool.pool_address, timeframe: tf.label, candles: candles.length };
       if (candles.length < 21) { results.push({ ...head, ready: false, reason: "Moins de 21 bougies agrégées" }); continue; }
-      results.push({ ...head, ready: true, ...backtestBollinger55(candles, { initialCapital: 200, stake: 25, feeRatePerSide: 0.008, gasPerSide: 3 }) });
+      results.push({ ...head, ready: true, ...backtestBollinger55(candles, { ...STRATEGIES[ACTIVE.strategy], initialCapital: 200, stake: ACTIVE.stake, feeRatePerSide: 0.008, gasPerSide: gas.per_side }) });
     }
     return { ok: true, mode: "historical-backtest-only", source: "DexPaprika 10m, agrégation alignée UTC", live_trading: false, results };
   }
