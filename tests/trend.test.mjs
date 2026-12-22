@@ -69,6 +69,7 @@ function setup(t, start = T0) {
     if (url.host === "api.exchange.coinbase.com") return m.coinbase ? Response.json(rows.map(([t, c]) => [t, 0, 0, 0, c, 0]).reverse()) : new Response("", { status: 500 });
     if (url.host === "api.kraken.com") return Response.json({ error: [], result: { X: rows.map(([t, c]) => [t, "0", "0", "0", String(c)]), last: 1 } });
     assert.ok(url.pathname.includes("/base/"));
+    if (m.dexDown) return new Response("", { status: 429 });
     return Response.json([{ chainId: "base", pairAddress: "0xpool", baseToken: { address: TOKENS[a].address }, quoteToken: { symbol: "USDC" }, liquidity: { usd: 5e6 }, priceUsd: String(m.dex[a] ?? m.spot[a]) }]);
   });
   const ctx = fakeCtx(), state = new TrendState(ctx, {});
@@ -124,4 +125,15 @@ test("the scheduled run drives the bot only, and foreign websites cannot", async
   const r = await worker.fetch(new Request("https://app/api/bot/stop", { method: "POST", headers: { origin: "https://evil" } }), env);
   assert.equal(r.status, 403);
   assert.equal((await worker.fetch(new Request("https://app/api/bot/status"), env)).status, 200);
+});
+test("bot: a DexScreener rate limit does not block the cycle", async t => {
+  const { m, call } = setup(t); await call("start"); m.dexDown = true;
+  const r = await call("cycle");
+  assert.equal(r.cycle, "traded"); assert.equal(r.trades, 2); assert.equal(r.last_error, null);
+  assert.equal(r.positions[0].signal.price_source, "Coinbase (secours)");
+});
+test("bot: without any current price, nothing is bought", async t => {
+  const { m, call } = setup(t); await call("start"); m.dexDown = true; m.spot = { BTC: 0, ETH: 0 };
+  assert.match((await call("cycle")).error, /indisponible/);
+  assert.equal((await call("status", "GET")).trade_count, 0);
 });

@@ -54,5 +54,5 @@ export function selectBasePool(pairs, address) {
 export async function basePrice(asset) {
   const pool = selectBasePool(await getJson(`https://api.dexscreener.com/token-pairs/v1/${NETWORK}/${TOKENS[asset].address}`), TOKENS[asset].address);
   if (!pool) throw new Error("Aucun pool Base liquide pour " + asset);
-  return { usd: Number(pool.priceUsd), pool: pool.pairAddress, liquidity_usd: pool.liquidity.usd };
+  return { usd: Number(pool.priceUsd), source: "DexScreener", pool: pool.pairAddress, liquidity_usd: pool.liquidity.usd };
 }

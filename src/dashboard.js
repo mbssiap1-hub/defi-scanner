@@ -21,14 +21,14 @@ footer{text-align:center;color:#8496ae;font-size:12px}
 <div id="positions"></div><div id="trades"></div>
 <div class="card"><b>Fonctionnement</b><p class="muted">Une décision par jour, après minuit UTC. Pour chaque actif, le robot compare le dernier cours de clôture à ses moyennes de 50, 100, 150 et 200 jours. Plus il en dépasse, plus il investit, avec un maximum de la moitié du capital par actif. Il réduit la mise quand le marché est agité, vend quand la tendance casse, même à perte, puis attend en liquide.</p></div>
 <div class="card"><b>Ce que montre le passé (2018 à 2026)</b><div class="line"><span>Années gagnantes</span><b>6 sur 9</b></div><div class="line"><span>Pire année</span><b class="bad">-18,7 %</b></div><div class="line"><span>Pire baisse depuis un sommet</span><b class="bad">-31,6 %</b></div><div class="line"><span>Mois gagnants</span><b>Environ 4 sur 10</b></div><p class="muted">Résultats simulés, frais inclus. Ils ne garantissent aucun gain futur. Des mois de perte ou sans aucun achat sont normaux.</p></div>
-</main><footer>DEFI SCANNER V11 · AUCUN PORTEFEUILLE CONNECTÉ · AUCUN ORDRE RÉEL</footer>
+</main><footer>DEFI SCANNER V12 · AUCUN PORTEFEUILLE CONNECTÉ · AUCUN ORDRE RÉEL</footer>
 <script>
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 const eur=n=>n==null?'–':new Intl.NumberFormat('fr-FR',{style:'currency',currency:'EUR'}).format(n);
 const usd=n=>n==null?'–':new Intl.NumberFormat('fr-FR',{style:'currency',currency:'USD',maximumFractionDigits:0}).format(n);
 const px=n=>n==null?'–':new Intl.NumberFormat('fr-FR',{style:'currency',currency:'USD'}).format(n);
-const pct=n=>n==null?'–':(n>0?'+':'')+new Intl.NumberFormat('fr-FR',{minimumFractionDigits:1,maximumFractionDigits:1}).format(n)+' %';
+const pct=n=>n==null?'–':(n>0?'+':'')+new Intl.NumberFormat('fr-FR',{minimumFractionDigits:1,maximumFractionDigits:1}).format(n)+' %';
 const when=ms=>ms?new Date(ms).toLocaleString('fr-FR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}):'–';
 const age=ms=>{if(!ms)return 'jamais';const m=Math.max(0,Math.round((Date.now()-ms)/60000));return m<60?'il y a '+m+' min':m<2880?'il y a '+Math.round(m/60)+' h':'il y a '+Math.round(m/1440)+' j'};
 const line=(label,value,cls)=>'<div class="line"><span>'+esc(label)+'</span><b class="'+(cls||'')+'">'+esc(value)+'</b></div>';
@@ -55,7 +55,7 @@ function render(d){
  $('account').innerHTML=line('État',d.enabled?'ACTIF':'ARRÊTÉ',d.enabled?'ok':'warn')+line('Valeur totale',eur(d.equity))+line('Résultat depuis le départ',pct(d.return_pct),pnlClass(d.return_pct))+line('BTC + ETH simplement conservés',pct(d.hold_return_pct))+line('Liquide',eur(d.cash))+line('Résultat réalisé / frais payés',eur(d.realized_pnl)+' / '+eur(d.fees_paid))+line('Dernière décision',d.last_decision_day||'aucune')+line('Valeur mise à jour',age(d.valued_at),late?'warn':'')+(d.last_error?'<div class="bad">Dernière erreur ('+esc(when(d.last_error.at))+') : '+esc(d.last_error.text)+'</div>':'')+'<div class="muted">Capital de départ : '+eur(d.initial_capital)+'</div>';
  $('positions').innerHTML=section('Actifs suivis',d.positions.map(p=>{
   const s=p.signal,held=p.units>0;
-  return card(p.asset+' · '+(held?'investi':'en attente'),(held?line('Valeur',eur(p.value)+' ('+Math.round(p.weight*100)+' % du portefeuille)')+line('Résultat latent',eur(p.unrealized_pnl),pnlClass(p.unrealized_pnl)):'')+(s?line('Prix',px(s.price))+line('Moyennes dépassées',s.above+' sur '+s.averages.length)+line('Investissement visé',Math.round(s.exposure*50)+' % du portefeuille')+line('Moyennes 50 / 100 / 150 / 200 j',s.averages.map(usd).join(' / ')):'<div class="muted">Aucune analyse pour le moment.</div>'));
+  return card(p.asset+' · '+(held?'investi':'en attente'),(held?line('Valeur',eur(p.value)+' ('+Math.round(p.weight*100)+' % du portefeuille)')+line('Résultat latent',eur(p.unrealized_pnl),pnlClass(p.unrealized_pnl)):'')+(s?line('Prix',px(s.price))+line('Source du prix',s.price_source||'–')+line('Moyennes dépassées',s.above+' sur '+s.averages.length)+line('Investissement visé',Math.round(s.exposure*50)+' % du portefeuille')+line('Moyennes 50 / 100 / 150 / 200 j',s.averages.map(usd).join(' / ')):'<div class="muted">Aucune analyse pour le moment.</div>'));
  }),'');
  $('trades').innerHTML=section('Derniers ordres virtuels',d.orders.length?d.orders.slice(0,20).map(t=>card((t.side==='BUY'?'Achat ':'Vente ')+t.asset,line('Date',when(t.at))+line('Montant',eur(t.amount))+line('Prix',px(t.price))+line('Frais',eur(t.fee))+(t.pnl==null?'':line('Résultat net',eur(t.pnl),pnlClass(t.pnl))))):[],'Aucun ordre pour le moment.');
 }
@@ -79,7 +79,7 @@ export const DASHBOARD_MANIFEST = JSON.stringify({ name: "DEFI SCANNER", short_n
   display: "standalone", background_color: "#0b1220", theme_color: "#101827", icons: [] });
 
 // Network first for the page only. API calls never go through the cache.
-export const DASHBOARD_SW = `const CACHE='defi-scanner-paper-v11';
+export const DASHBOARD_SW = `const CACHE='defi-scanner-paper-v12';
 self.addEventListener('install',e=>e.waitUntil(caches.open(CACHE).then(c=>c.add('/')).then(()=>self.skipWaiting())));
 self.addEventListener('activate',e=>e.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(k=>k!==CACHE).map(k=>caches.delete(k)))).then(()=>self.clients.claim())));
 self.addEventListener('fetch',e=>{if(e.request.mode==='navigate')e.respondWith(fetch(e.request).catch(async()=>(await caches.match('/'))||Response.error()))});`;

@@ -49,11 +49,16 @@ export class TrendState {
     if (previous && previous.day === today && now - previous.at < VALUATION_MS) return this.status({ cycle: "throttled", message: "Données actualisées il y a moins d'une minute." });
 
     const market = Object.fromEntries(await Promise.all(TREND.assets.map(async a => {
-      const [history, price] = await Promise.all([dailyCloses(a, now / 1000, TREND.min_history + 1), basePrice(a)]);
-      const reference = history.spot ?? history.closes.at(-1);
+      const [history, price] = await Promise.all([dailyCloses(a, now / 1000, TREND.min_history + 1), basePrice(a).catch(e => ({ error: String(e?.message || e) }))]);
+      // Base price unavailable (rate limit, outage): use the exchange's current price, as the backtest does.
+      if (price.error) {
+        if (!(history.spot > 0)) throw new Error(`Prix ${a} indisponible (${price.error})`);
+        console.warn("TrendState", a, price.error, "- prix de secours", history.source);
+        Object.assign(price, { usd: history.spot, source: history.source + " (secours)" });
+      }
       if (history.spot && Math.abs(price.usd / history.spot - 1) > MAX_PRICE_GAP)
-        throw new Error(`Prix ${a} incohérent : ${price.usd} sur Base, ${reference} sur ${history.source}`);
-      return [a, { ...trendSignal(history.closes), source: history.source, price: price.usd, pool: price.pool, liquidity_usd: price.liquidity_usd }];
+        throw new Error(`Prix ${a} incohérent : ${price.usd} sur Base, ${history.spot} sur ${history.source}`);
+      return [a, { ...trendSignal(history.closes), source: history.source, price: price.usd, price_source: price.source, pool: price.pool ?? null, liquidity_usd: price.liquidity_usd ?? null }];
     })));
     const pick = key => Object.fromEntries(TREND.assets.map(a => [a, market[a][key]]));
     const prices = pick("price");

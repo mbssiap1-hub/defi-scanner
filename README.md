@@ -51,6 +51,7 @@ Sélection : 12 familles de stratégies (conservation, moyennes, croisements, ca
 | `src/index.js`, `src/dashboard.js` | Routage, cron et tableau de bord |
 
 - Cron horaire (`5 * * * *`). Le premier passage réussi du jour décide, les suivants actualisent la valeur ou réessaient après une panne.
+- Si DexScreener est indisponible, le prix courant de la plateforme (Coinbase ou Kraken) est utilisé.
 - Aucun ordre si une clôture manque ou si le prix sur Base s'écarte de plus de 1,5 % du prix de référence.
 - API : `GET /api/bot/status`, `POST /api/bot/start`, `/stop`, `/cycle`.
 
