@@ -37,6 +37,11 @@ export default {
     return json({ error: "Not found", endpoints: ["/api/health", "GET /api/status", "GET /api/paper/status", "POST /api/paper/start", "POST /api/paper/stop"] }, 404);
   },
   async scheduled(controller, env, ctx) {
+    // Safety gate: scheduled Durable Object writes stay disabled unless the
+    // operator explicitly sets ENABLE_SCHEDULED_COLLECTION=true in Worker vars.
+    // This prevents a five-minute Cron from exhausting the free-tier write quota.
+    if (env.ENABLE_SCHEDULED_COLLECTION !== "true") return;
+
     const id = env.MARKET_STATE.idFromName("global");
     ctx.waitUntil(env.MARKET_STATE.get(id).fetch("https://state/collect", {
       method: "POST", headers: { "x-collection-source": "cron" }
